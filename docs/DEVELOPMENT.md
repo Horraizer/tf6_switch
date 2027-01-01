@@ -1,0 +1,76 @@
+# Development notes
+
+## Source layout
+
+The project is a source adapter for a pinned upstream revision.
+Run scripts/adapt.py once after checking out the upstream parent.
+The readable changes are in [runtime.patch](../scripts/runtime.patch).
+The checked-out runtime is excluded from this repository.
+
+| Location | Responsibility |
+| --- | --- |
+| scripts/translate.py | Validate the original disc and find EE entry points |
+| scripts/r4.py, ggx.py and en_hook.inc | Generate VU recipes and apply text and projection changes locally |
+| scripts/bench.py and r5.py | Record and check a local IOP profile |
+| scripts/save78.py and tf6_save.hpp | Install the direct save hooks in the cross-build source archive |
+| scripts/build.py and cross.sh | Assemble the private source tree and cross-compile for Switch |
+| scripts/audit.py | Check NRO contents, AArch64 ELF symbols, game unit counts and DKSH modules |
+| scripts/update.py | Produce the small SD update and launch profiles |
+
+The EE and VU programs are translated ahead of time. The IOP uses a
+recorded set of compiled functions. The runtime continues to handle the
+PS2 execution model, graphics, audio and device services. Direct saves
+reuse the game's original packing and validation routines.
+
+## R79 rendering changes
+
+The texture cache retains the original bytes on the CPU for exact hit
+verification. A separate stride field prevents a raw texture or a different
+row layout from reusing the preformatted GPU copy. For full contiguous
+PSMT8 transfers, the CPU applies the GS page layout once at insertion.
+A small compute program copies that layout to the current VRAM address.
+The renderer retains dispatch ordering. Partial rows, scaled, wrapped and
+unaligned transfers use the original path.
+
+TF6_IDS selects a specialized full-block loop. Both paths preserve the
+identity of every block and the order of the page write stamps. TF6_PAGES
+selects the new shader. Quick79 enables both. The quick profile disables
+both for a comparison with the same AA and save behavior.
+
+## Test scope
+
+After applying the runtime patch, run the disc-free smoke test.
+
+```powershell
+py -3.12 -B scripts/smoke.py
+```
+
+After preparing the Windows Vulkan build, run the host test in a fresh
+output directory. It checks the mapping at different texture widths,
+transfer guards and per-block identity state against the general path.
+
+```powershell
+ninja -C upstream/switch/build/tf6-vk ps2runtime
+py -3.12 -B scripts/verify79.py r79-host
+```
+
+The 0.7.9 development check also compared three short private Windows
+Vulkan checkpoints with the new shader enabled and disabled. All 300
+frame captures and the audio matched. The disc and checkpoints are
+excluded. The Windows test uses SPIR-V. The Switch build embeds DKSH.
+
+## Console profiling
+
+Use the measure79 profile for diagnostics. Copy ps2run.log before the
+next run and inspect it locally.
+
+```powershell
+py -3.12 -B scripts/log5.py artifacts/ps2run.log
+```
+
+The page counters distinguish bytes converted during cache insertion
+from bytes uploaded to VRAM. Queue submission time is not frame time.
+Mixed passes use a separate label because multiple shaders can run
+within one measured pass. Diagnostic profiles themselves add CPU and
+GPU work. Compare perceived performance using quick79 and quick under
+the same clock settings.
