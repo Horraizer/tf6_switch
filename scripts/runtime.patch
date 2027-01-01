@@ -692,6 +692,42 @@ index 0000000..f546d6b
 +    }
 +};
 +} // namespace tf6
+diff --git a/runtime/include/ps2/tf6_caption.hpp b/runtime/include/ps2/tf6_caption.hpp
+new file mode 100644
+index 0000000..39002f5
+--- /dev/null
++++ b/runtime/include/ps2/tf6_caption.hpp
+@@ -0,0 +1,30 @@
++#pragma once
++#include <atomic>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++namespace tf6::caption {
++// The EE publishes only cue IDs. No audio data or guest pointers cross threads.
++inline std::atomic<unsigned> pending{0};
++inline unsigned cue(const unsigned char *p) {
++    if(std::memcmp(p,"\x80\x00\x00\x24\x03\x12\x04",7) || (p[7]!=1 && p[7]!=2) ||
++       std::memcmp(p+8,"\x00\x00\x5d\xc0",4) || std::memcmp(p+34,"(c)CRI",6))return 0;
++    unsigned n=(unsigned(p[12])<<24)|(unsigned(p[13])<<16)|(p[14]<<8)|p[15];
++    if(!n || n>240000)return 0;
++    // B01..B06, A-1..A-9 and ONE_UP, unique padded sizes in the retail SE bank.
++    const unsigned bytes=40+18*(1+p[7]*((n+31)/32));
++    constexpr unsigned sizes[]={15286,16042,16222,21424,18922,17338,37534,41728,
++        41314,39406,44392,67378,65434,67738,56650,54454};
++    for(unsigned i=0;i<16;++i)if(sizes[i]==bytes)return i+1;
++    return 0;
++}
++inline void play(const unsigned char *ram,unsigned ptr) {
++    if(ptr>0x2000000-40)return;
++    unsigned id=cue(ram+ptr);
++    if(!id)return;
++    static const bool log=std::getenv("TF6_COUNTS")!=nullptr;
++    if(log)std::fprintf(stderr,"[tf6-cue] id=%u\n",id);
++    pending.store(id,std::memory_order_relaxed);
++}
++}
 diff --git a/runtime/include/ps2/tf6_dialogue.hpp b/runtime/include/ps2/tf6_dialogue.hpp
 new file mode 100644
 index 0000000..53f8e6d
@@ -796,12 +832,13 @@ index 0000000..53f8e6d
 +} // namespace tf6::film
 diff --git a/runtime/include/ps2/tf6_film.hpp b/runtime/include/ps2/tf6_film.hpp
 new file mode 100644
-index 0000000..e07cafc
+index 0000000..0d80f91
 --- /dev/null
 +++ b/runtime/include/ps2/tf6_film.hpp
-@@ -0,0 +1,249 @@
+@@ -0,0 +1,223 @@
 +#pragma once
 +#include "tf6_dialogue.hpp"
++#include "tf6_text.hpp"
 +#include <algorithm>
 +#include <array>
 +#include <cstdint>
@@ -828,6 +865,13 @@ index 0000000..e07cafc
 +};
 +static_assert(sizeof key - 1 == sizeof glyphs / 5);
 +
++inline const unsigned char *bitmap(unsigned char ch) {
++    if(ch>=128 && ch<128+sizeof(locale::letters)/5)return locale::letters[ch-128];
++    if(ch>='a' && ch<='z')ch-=32;
++    const auto *g=std::strchr(key,ch);
++    return g && ch ? glyphs[g-key] : nullptr;
++}
++
 +struct Card {
 +    const char *text = nullptr;
 +    unsigned top=0, bottom=0, left=0, right=20;
@@ -841,7 +885,7 @@ index 0000000..e07cafc
 +inline Card card(Id id,unsigned t) {
 +    if(id==bad) return {lookup(bend,t),18,24};
 +    if(id==normal) {
-+        if(t<123600) return {lookup(nend,t),7,13};
++        if(t<123600) return {lookup(nend,t),10,13};
 +        if(t<180500) return {credits[(t-123600)*13/56900],1,13,1,19};
 +    }
 +    if(id==staff && t<57700) return {credits[t*13/57700],0,25};
@@ -851,16 +895,15 @@ index 0000000..e07cafc
 +        if(brief && t>=44000) {
 +            if(t>=55000 && id==good0) return {};
 +            if(t>=51400 && id==good2 && t<56800) return {"This is Ensign Carol T. Mars.",19,24};
-+            if(t>=44500 && t<51400) return {"Galaxy Federation, do you read me?",10,id==good2?24u:15u};
++            if(t>=44500 && t<51400) return {"Galaxy Federation, do you read me?",18,24};
 +            return {};
 +        }
 +        if(!brief && t>=146300 && t<152800)
-+            return {"Thunder Force VI||The Legend of Wings||To be continued",5,18,2,18,true};
++            return {"Thunder Force VI||The Legend of Wings||To be continued",17,25,2,18,true};
 +        for(const auto &r:radio)
 +            if(t>=r.start && t<r.end) {
-+                bool sub=id==good2 || id==good3;
-+                bool art=(t>=30000 && t<44000) || (t>=63000 && t<68000);
-+                return {r.text,art?(sub?19u:10u):9u,sub?24u:16u};
++                // Keep the alien radio transmission in the center intact.
++                return {r.text,18,24};
 +            }
 +    }
 +    return {};
@@ -873,6 +916,7 @@ index 0000000..e07cafc
 +    Card area{nullptr,0,0,0,0,false};
 +    unsigned stride=0;
 +    void compose(Card c, unsigned size, unsigned rows, unsigned char *pixels) {
++        c.text=locale::translate(c.text);
 +        if(area.text==c.text && area.top==c.top && area.bottom==c.bottom &&
 +           area.left==c.left && area.right==c.right && area.white==c.white && stride==size) return;
 +        area=c;
@@ -906,12 +950,11 @@ index 0000000..e07cafc
 +            const unsigned n=static_cast<unsigned>(std::strcspn(p,"|"));
 +            unsigned x=(x0+x1+1-6*n)/2;
 +            for(unsigned i=0;i<n;++i,x+=6) {
-+                char ch=p[i]; if(ch>='a' && ch<='z') ch-=32;
-+                const char *g=std::strchr(key,ch);
++                const auto *g=bitmap(p[i]);
 +                if(!g) continue;
 +                for(unsigned col=0;col<5;++col)
 +                    for(unsigned row=0;row<7*sy;++row)
-+                        if(glyphs[g-key][col] & (1u<<(row/sy)))
++                        if(g[col] & (1u<<(row/sy)))
 +                            put(x+col,y+row,(count>2 && p==c.text)?accent:ink);
 +            }
 +            if(!p[n]) break;
@@ -958,30 +1001,20 @@ index 0000000..e07cafc
 +    const Movie *film=nullptr;
 +    unsigned frame=0, blocks=0, patched=0;
 +    Layout order{};
-+    // Main panels and the optional radio label occupy disjoint rows
-+    // when shown together. Invalidate the label whenever another card
-+    // could have overwritten its rows.
 +    alignas(16) std::array<unsigned char,320*400*4> pixels{};
 +    Screen screen{};
-+    Screen tag{};
-+    bool red=false, dispatch=false, capture=false;
-+    unsigned clean_blocks=0;
-+    alignas(16) unsigned char clean[288][384]{};
 +    void open(unsigned sector,unsigned bytes,const char *path) {
 +        if(!std::strstr(path,".SFD")) return;
 +        film=nullptr;
 +        frame=blocks=patched=0;
 +        order.vote=0;
-+        clean_blocks=0;
 +        screen.area={};
-+        tag.area={};
-+        red=dispatch=capture=false;
 +        static const bool disabled=std::getenv("TF6_ORIGINAL_FMV")!=nullptr;
 +        if(disabled) return;
 +        for(const auto &m:movies)
 +            if(m.sector==sector && m.bytes==bytes && std::strstr(path,m.file)) {
 +                film=&m;
-+                std::fprintf(stderr,"[tf6] English film %s\n",film->file);
++                std::fprintf(stderr,locale::russian()?"[tf6] Russian film %s\n":"[tf6] English film %s\n",film->file);
 +                break;
 +            }
 +    }
@@ -993,29 +1026,6 @@ index 0000000..e07cafc
 +        // console refresh, host time, skipped presents, or game speed.
 +        unsigned t=static_cast<unsigned>((std::uint64_t(frame++)*1001u)/30u);
 +        screen.compose(card(film->id,t),rgb16?512:1024,blocks/20,pixels.data());
-+        capture=film->id==bad && frame==255;
-+        red=film->id==bad && (capture || (t>=10500 && t<88000) || (t>=101500 && t<128900));
-+        dispatch=(film->id==good2 || film->id==good3) && screen.area.text &&
-+                 ((t>=30000 && t<44000) || (t>=63000 && t<68000));
-+        if(dispatch) tag.compose({"Rynex  /  Subspace transmission",9,16},screen.stride,25,pixels.data());
-+        else tag.area={};
-+    }
-+    // The same panel is shown without writing at 8.5 seconds. Keep its
-+    // interior for removing the vertical script. Restore only the regions
-+    // where bright ink appears, retaining animated elements elsewhere.
-+    const unsigned char *panel(const unsigned char *raw,unsigned remaining) {
-+        if(!red || remaining>blocks || !remaining || std::abs(order.vote)<4) return raw;
-+        unsigned i=blocks-remaining, x=order.vote>0?i%20:i/25, y=order.vote>0?i/20:i%25;
-+        if(x<1 || x>=19 || y<2 || y>=18) return raw;
-+        auto *base=clean[(y-2)*18+x-1];
-+        if(capture) {
-+            std::memcpy(base,raw,384);
-+            ++clean_blocks;
-+        } else if(clean_blocks==288) {
-+            for(unsigned k=0;k<256;++k)
-+                if(raw[k]>base[k]+40) return base;
-+        }
-+        return raw;
 +    }
 +    bool copy(const unsigned char *raw,unsigned char *dst,unsigned remaining,bool rgb16) {
 +        if(!blocks || !remaining || remaining>blocks || screen.stride!=(rgb16?512u:1024u)) return false;
@@ -1041,7 +1051,7 @@ index 0000000..e07cafc
 +        if(!c.text) return false;
 +        const unsigned y=order.vote>0?i/20:i%rows;
 +        const unsigned x=order.vote>0?i%20:i/rows;
-+        if(!(dispatch && y>=9 && y<16) && (y<c.top || y>=c.bottom || x<c.left || x>=c.right)) return false;
++        if(y<c.top || y>=c.bottom || x<c.left || x>=c.right) return false;
 +        std::memcpy(dst,pixels.data()+(20*y+x)*screen.stride,screen.stride);
 +        ++patched;
 +        return true;
@@ -1049,9 +1059,79 @@ index 0000000..e07cafc
 +};
 +inline Stream stream;
 +} // namespace tf6::film
+diff --git a/runtime/include/ps2/tf6_locale.hpp b/runtime/include/ps2/tf6_locale.hpp
+new file mode 100644
+index 0000000..3e258d7
+--- /dev/null
++++ b/runtime/include/ps2/tf6_locale.hpp
+@@ -0,0 +1,64 @@
++#pragma once
++#include <cstdio>
++#include <cstring>
++#include <cstdint>
++
++namespace tf6::locale {
++// The current language stays fixed until all font and menu atlases reload.
++inline constexpr char filename[]="tf6-language.txt";
++inline bool russian() {
++    static const bool ru=[] {
++        auto *f=std::fopen(filename,"rb");
++        if(!f)return false;
++        // Only an explicit saved Russian selection overrides English.
++        bool selected=std::fgetc(f)=='r' && std::fgetc(f)=='u';
++        int end=std::fgetc(f);
++        if(end=='\r')end=std::fgetc(f);
++        if(end=='\n')end=std::fgetc(f);
++        selected=selected && end==EOF && !std::ferror(f);
++        std::fclose(f);
++        return selected;
++    }();
++    return ru;
++}
++constexpr unsigned option=0xe9000;
++inline void write32(unsigned char *p,unsigned addr,unsigned value) {
++    std::memcpy(p+addr,&value,4);
++}
++inline bool installed=false;
++inline void install(unsigned char *p,const char *title,const char *lang) {
++    const unsigned blank[10]={0x27a798,1};
++    if(std::memcmp(p+0x260530,blank,40))return;
++    for(unsigned i=0;i<128;++i)if(p[option+i])return;
++    const unsigned row[10]={option+8,0x960000,110,option,0x10000,0x301b4};
++    std::memcpy(p+0x260530,row,sizeof row);
++    write32(p,option,unsigned(russian()));
++    std::strcpy(reinterpret_cast<char*>(p+option+8),russian()?title:"LANG (REBOOT)");
++    std::strcpy(reinterpret_cast<char*>(p+option+48),"ENGLISH");
++    std::strcpy(reinterpret_cast<char*>(p+option+64),russian()?lang:"RUSSIAN");
++    installed=true;
++}
++inline void menu(unsigned char *p,unsigned from,unsigned to) {
++    if(!installed || from==to)return;
++    if(from==4) {
++        write32(p,0x260110,0x27a5e0);
++        write32(p,0x260114,0x27a5e8);
++        static bool last=russian();
++        const bool next=p[option]!=0;
++        if(next!=last) {
++            bool ok=false;
++            if(auto *f=std::fopen(filename,"wb")) {
++                const bool written=std::fputs(next?"ru\n":"en\n",f)>=0;
++                ok=std::fclose(f)==0 && written;
++            }
++            if(ok)last=next;
++            else write32(p,option,unsigned(last));
++            std::fprintf(stderr,"[tf6-lang] next=%s saved=%d\n",next?"ru":"en",int(ok));
++        }
++    }
++    if(to==4) {
++        write32(p,0x260110,option+48);
++        write32(p,0x260114,option+64);
++    }
++}
++}
 diff --git a/runtime/include/ps2/tf6_meter.hpp b/runtime/include/ps2/tf6_meter.hpp
 new file mode 100644
-index 0000000..4f7fde0
+index 0000000..1b0f24f
 --- /dev/null
 +++ b/runtime/include/ps2/tf6_meter.hpp
 @@ -0,0 +1,144 @@
@@ -1137,7 +1217,7 @@ index 0000000..4f7fde0
 +    const char *v = std::getenv("TF6_FPS");
 +    reset(v && *v == '1');
 +    trace = std::getenv("TF6_TRACE") != nullptr;
-+    std::fprintf(stderr, "[tf6] R8.7 FPS=%d, L3+R3 toggle, completed presents, 90 intervals\n", int(on.load()));
++    std::fprintf(stderr, "[tf6] R9.0 FPS=%d, L3+R3 toggle, completed presents, 90 intervals\n", int(on.load()));
 +}
 +inline void chord(bool both) {
 +    static bool held = false;
@@ -1245,6 +1325,148 @@ index 0000000..6a8765f
 +    }
 +};
 +} // namespace tf6::scan
+diff --git a/runtime/include/ps2/tf6_text.hpp b/runtime/include/ps2/tf6_text.hpp
+new file mode 100644
+index 0000000..40b0cd6
+--- /dev/null
++++ b/runtime/include/ps2/tf6_text.hpp
+@@ -0,0 +1,136 @@
++#pragma once
++#include "tf6_locale.hpp"
++namespace tf6::locale {
++inline constexpr unsigned char letters[][5]={
++    {127,73,73,73,121},
++    {127,1,1,1,1},
++    {96,63,33,63,96},
++    {119,8,127,8,119},
++    {65,65,73,73,119},
++    {127,16,8,4,127},
++    {124,33,18,9,124},
++    {64,127,1,1,127},
++    {127,1,1,1,127},
++    {62,34,127,34,62},
++    {63,32,32,63,96},
++    {7,8,8,8,127},
++    {127,64,127,64,127},
++    {63,32,63,32,127},
++    {1,127,72,72,120},
++    {127,72,120,0,127},
++    {127,72,72,72,120},
++    {65,65,73,73,127},
++    {127,8,127,65,127},
++    {79,41,25,9,127},
++    {127,65,65,0,0},
++    {0,0,65,65,127},
++};
++inline const char *translate(const char *src) {
++    if(!src || !russian())return src;
++    struct Phrase { const char *en,*ru; };
++    static constexpr Phrase table[]={
++        {"A simulated consciousness.","\205\207\207\222\204\205\223 \103\117\204\110\101\110\205\223."},
++        {"A simulated salvation.","\205\207\207\222\204\205\223 \103\210\101\103\105\110\205\223."},
++        {"A simulated happiness.","\205\207\207\222\204\205\223 \103\213\101\103\124\220\223."},
++        {"A simulated truth.","\205\207\207\222\204\205\223 \205\103\124\205\110\217."},
++        {"That is what I am.","\102\117\124 \213\124\117 \223 \124\101\113\117\105."},
++        {"I bear the name of Orn Faust.","\115\105\110\223 \204\117\102\131\124 \117\120\110 \211\101\131\103\124."},
++        {"Warrior, winged one,","\113\120\217\207\101\124\217\206 \102\117\205\110,"},
++        {"hear my words.","\131\103\207\217\214\220 \115\117\205 \103\207\117\102\101."},
++        {"I am your guardian.","\223 \124\102\117\206 \130\120\101\110\205\124\105\207\220."},
++        {"You created me long ago.|In time, I gained a will of my own.","\202\101\102\110\217\115-\202\101\102\110\117 \102\217 \103\117\204\202\101\207\205 \115\105\110\223.|\103\117 \102\120\105\115\105\110\105\115 \223 \117\200\120\105\207 \103\117\200\103\124\102\105\110\110\131\222 \102\117\207\222."},
++        {"I have found the true path|to your salvation.","\223 \110\101\214\105\207 \205\103\124\205\110\110\217\206 \210\131\124\220|\113 \102\101\214\105\115\131 \103\210\101\103\105\110\205\222."},
++        {"In your folly, you devour worlds|to sate your desires.","\102 \103\102\117\105\115 \200\105\204\131\115\205\205 \102\217 \210\117\203\205\120\101\105\124\105 \115\205\120\217,|\213\124\117\200\217 \131\124\117\207\205\124\220 \103\102\117\222 \203\101\203\202\131."},
++        {"One day you will choose a future|of endless ruin and bloodshed.","\117\202\110\101\203\202\217 \102\217 \103\101\115\205 \117\200\120\105\213\105\124\105 \103\105\200\223|\110\101 \102\105\213\110\217\105 \102\117\206\110\217 \205 \120\101\204\120\131\214\105\110\205\223."},
++        {"As your guardian, the thought|causes me unbearable pain.","\223 \102\101\214 \130\120\101\110\205\124\105\207\220.|\115\110\105 \110\105\102\217\110\117\103\205\115\101 \103\101\115\101 \115\217\103\207\220 \117\200 \221\124\117\115."},
++        {"I shall grant you power.","\223 \202\101\120\131\222 \102\101\115 \103\205\207\131."},
++        {"As part of my collective,|you shall find eternal peace.","\103\124\101\110\220\124\105 \213\101\103\124\220\222 \115\117\105\201\117 \120\101\204\131\115\101,|\205 \102\217 \117\200\120\105\124\105\124\105 \102\105\213\110\217\206 \210\117\113\117\206."},
++        {"That is the glorious future|I have promised you.","\102\117\124 \124\117 \103\102\105\124\207\117\105 \200\131\202\131\215\105\105,|\113\117\124\117\120\117\105 \223 \102\101\115 \117\200\105\215\101\207."},
++        {"My first objective, Orn,|has already been achieved.","\210\105\120\102\117\206 \212\105\207\205 \223 \131\203\105 \202\117\103\124\205\201.|\117\120\110 \210\117\113\117\120\105\110."},
++        {"My second objective, humanity,|remains unfulfilled.","\117\103\124\101\207\101\103\220 \102\124\117\120\101\223 \212\105\207\220.|\213\105\207\117\102\105\213\105\103\124\102\117."},
++        {"Your folly may bring about|my demise today.","\103\105\201\117\202\110\223 \102\101\214\105 \200\105\204\131\115\205\105, \102\117\204\115\117\203\110\117,|\210\117\201\131\200\205\124 \115\105\110\223."},
++        {"But one day you will learn|that I still exist in the universe,","\110\117 \117\202\110\101\203\202\217 \102\217 \131\204\110\101\105\124\105,|\213\124\117 \223 \102\103\105 \105\215\105 \103\131\215\105\103\124\102\131\222 \102\117 \102\103\105\207\105\110\110\117\206,"},
++        {"far beyond your reach.","\124\101\115, \201\202\105 \102\101\115 \115\105\110\223 \110\105 \202\117\103\124\101\124\220."},
++        {"May you recognize your folly,|cast it aside and find the true path.","\117\210\117\115\110\205\124\105\103\220, \117\124\120\205\110\220\124\105 \200\105\204\131\115\205\105|\205 \110\101\206\202\205\124\105 \102\105\120\110\217\206 \210\131\124\220."},
++        {"May blessings lie ahead of you.","\202\101 \210\120\105\200\131\202\105\124 \103 \124\117\200\117\206 \200\207\101\201\117\103\207\117\102\105\110\205\105."},
++        {"Can you understand our words?","\102\217 \210\117\110\205\115\101\105\124\105 \110\101\214\205 \103\207\117\102\101?"},
++        {"We have waited so long","\113\101\113 \203\105 \202\117\207\201\117 \115\217 \203\202\101\207\205,"},
++        {"for our lost wings to return to us.","\113\117\201\202\101 \113 \110\101\115 \102\105\120\110\131\124\103\223 \131\124\120\101\213\105\110\110\217\105 \113\120\217\207\220\223."},
++        {"The endless war against Orn...","\200\105\103\113\117\110\105\213\110\101\223 \102\117\206\110\101 \103 \205\115\210\105\120\205\105\206 \117\120\110..."},
++        {"Countless wings vanished among the stars,|never to return.","\103\113\117\207\220\113\117 \113\120\217\207\220\105\102 \205\103\213\105\204\207\117 \103\120\105\202\205 \204\102\105\204\202|\110\101\102\103\105\201\202\101..."},
++        {"But we always believed","\205 \102\103\105 \203\105 \115\217 \102\105\120\205\207\205,"},
++        {"that no matter how much time passed,|those wings would never be lost.","\213\124\117 \202\101\203\105 \102\120\105\115\223 \110\105 \102 \103\205\207\101\130|\117\124\110\223\124\220 \131 \110\101\103 \221\124\205 \113\120\217\207\220\223."},
++        {"Wings from a distant star,","\113\120\217\207\220\223 \103 \202\101\207\105\113\117\206 \204\102\105\204\202\217,"},
++        {"we are with you now.","\124\105\210\105\120\220 \115\217 \103 \102\101\115\205."},
++        {"Let us take flight together.","\102\204\207\105\124\205\115 \102\115\105\103\124\105!"},
++        {"Across the sea of stars,|your world is in danger.","\204\101 \115\117\120\105\115 \204\102\105\204\202|\102\101\214 \115\205\120 \102 \117\210\101\103\110\117\103\124\205."},
++        {"Wings, fly!","\207\105\124\205\124\105, \113\120\217\207\220\223!"},
++        {"You who carry the dreams of Roy and Carol...","\102\217, \113\117\115\131 \202\117\102\105\120\105\110\101 \115\105\213\124\101 \120\117\223 \205 \113\221\120\117\207..."},
++        {"Galaxy Federation, do you read me?","\201\101\207\101\113\124\205\213\105\103\113\101\223 \211\105\202\105\120\101\212\205\223, \102\217 \115\105\110\223 \103\207\217\214\205\124\105?"},
++        {"This is Ensign Carol T. Mars.","\201\117\102\117\120\205\124 \115\207\101\202\214\205\206 \207\105\206\124\105\110\101\110\124 \113\221\120\117\207 \124. \115\101\120\103."},
++        {"Reporting from the Federation fighter Rynex.|Pilot Lt. Roy S. Mercury is with me.|We are transmitting through subspace.","\110\101 \103\102\223\204\205 \205\103\124\120\105\200\205\124\105\207\220 \211\105\202\105\120\101\212\205\205 \120\101\206\110\105\113\103.|\103\117 \115\110\117\206 \110\101\214 \210\205\207\117\124, \207\105\206\124\105\110\101\110\124 \120\117\206 \103. \115\105\120\113\220\222\120\205.|\210\105\120\105\202\101\222 \103\117\117\200\215\105\110\205\105 \213\105\120\105\204 \210\117\202\210\120\117\103\124\120\101\110\103\124\102\117."},
++        {"Rynex was wrecked in the operation|that destroyed Vios.","\120\101\206\110\105\113\103 \210\117\124\105\120\210\105\207 \113\120\131\214\105\110\205\105|\102\117 \102\120\105\115\223 \117\210\105\120\101\212\205\205 \210\120\117\124\205\102 \102\205\117\103\101."},
++        {"Our escape pod fell into a spatial rift.|We were adrift in an unknown region.","\110\101\214\101 \113\101\210\103\131\207\101 \210\117\210\101\207\101 \102 \120\101\204\207\117\115 \210\120\117\103\124\120\101\110\103\124\102\101.|\110\101\103 \131\110\105\103\207\117 \102 \110\105\205\204\102\105\103\124\110\217\206 \103\105\113\124\117\120."},
++        {"Then we made a wonderful discovery.","\205 \124\131\124 \115\217 \103\202\105\207\101\207\205 \131\202\205\102\205\124\105\207\220\110\117\105 \117\124\113\120\217\124\205\105."},
++        {"Humanity has made contact with new friends!","\131 \213\105\207\117\102\105\213\105\103\124\102\101 \210\117\223\102\205\207\205\103\220 \110\117\102\217\105 \202\120\131\204\220\223!"},
++        {"Can you hear me?","\102\217 \115\105\110\223 \103\207\217\214\205\124\105?"},
++        {"I don't know how long this message|will take to reach you.","\223 \110\105 \204\110\101\222, \103\113\117\207\220\113\117 \102\120\105\115\105\110\205 \210\120\117\206\202\105\124,|\210\120\105\203\202\105 \213\105\115 \102\217 \210\117\207\131\213\205\124\105 \221\124\117 \103\117\117\200\215\105\110\205\105."},
++        {"To everyone in the Galaxy Federation,","\117\200\120\101\215\101\222\103\220 \113\117 \102\103\105\206 \201\101\207\101\113\124\205\213\105\103\113\117\206 \211\105\202\105\120\101\212\205\205."},
++        {"please trace the source of this signal|and send an expedition.","\210\120\117\214\131, \131\103\124\101\110\117\102\205\124\105, \117\124\113\131\202\101 \205\202\105\124 \103\205\201\110\101\207,|\205 \117\124\210\120\101\102\220\124\105 \113 \110\101\115 \221\113\103\210\105\202\205\212\205\222."},
++        {"We are waiting at the edge of the stars.","\115\217 \203\202\105\115 \102\101\103 \110\101 \113\120\101\222 \204\102\105\204\202\110\117\201\117 \115\117\120\223."},
++        {"Executive Producer|Okitane Usui","\205\103\210\117\207\110\205\124\105\207\220\110\217\206 \210\120\117\202\222\103\105\120|OKITANE USUI"},
++        {"Chief Producers|Hiroyuki Miyazaki|Toshihiro Nagoshi|Akira Nishino|Takao Miyoshi|Tetsuo Shinyu","\201\207\101\102\110\217\105 \210\120\117\202\222\103\105\120\217|HIROYUKI MIYAZAKI|TOSHIHIRO NAGOSHI|AKIRA NISHINO|TAKAO MIYOSHI|TETSUO SHINYU"},
++        {"Executive Supervisors|Masanao Maeda    Takayuki Kawagoe||Project Leader|Kagasei Shimomura","\120\131\113\117\102\117\202\205\124\105\207\205 \210\120\117\105\113\124\101|MASANAO MAEDA    TAKAYUKI KAWAGOE||\120\131\113\117\102\117\202\205\124\105\207\220 \120\101\204\120\101\200\117\124\113\205|KAGASEI SHIMOMURA"},
++        {"Producer|Naofumi Shioya||Concept, Art Direction and Production|Tetsu Okano||Project Manager|Takehiro Yoshida","\210\120\117\202\222\103\105\120|NAOFUMI SHIOYA||\204\101\115\217\103\105\207, \117\211\117\120\115\207\105\110\205\105 \205 \210\117\103\124\101\110\117\102\113\101|TETSU OKANO||\115\105\110\105\202\203\105\120 \210\120\117\105\113\124\101|TAKEHIRO YOSHIDA"},
++        {"Sales Planning|Koichi Iino||Publicity|Yusuke Watanabe||PR|Masaya Santo","\210\207\101\110\205\120\117\102\101\110\205\105 \210\120\117\202\101\203|KOICHI IINO||\120\105\113\207\101\115\101|YUSUKE WATANABE||\103\102\223\204\205 \103 \117\200\215\105\103\124\102\105\110\110\117\103\124\220\222|MASAYA SANTO"},
++        {"Website|Yohei Tanaami||Print Production|Yoshihiro Sakuta|Kazuaki Jikuhara|Naohiko Iida","\103\101\206\124|YOHEI TANAAMI||\210\105\213\101\124\110\101\223 \210\120\117\202\131\113\212\205\223|YOSHIHIRO SAKUTA|KAZUAKI JIKUHARA|NAOHIKO IIDA"},
++        {"Test Team|Junichi Shimizu    Akira Nishikawa|Akira Terasawa    Satoshi Kuwano|Nobuhiro Kurokawa|Kenichi Morioka    Ichiro Hirose","\124\105\103\124\205\120\117\102\101\110\205\105|JUNICHI SHIMIZU    AKIRA NISHIKAWA|AKIRA TERASAWA    SATOSHI KUWANO|NOBUHIRO KUROKAWA|KENICHI MORIOKA    ICHIRO HIROSE"},
++        {"Development Support||Programming|Yuta Ito    Daisuke Kikuchi||Design|Yuki Tanaka","\210\117\115\117\215\220 \102 \120\101\204\120\101\200\117\124\113\105||\210\120\117\201\120\101\115\115\205\120\117\102\101\110\205\105|YUTA ITO    DAISUKE KIKUCHI||\202\205\204\101\206\110|YUKI TANAKA"},
++        {"CG Design Support|Media.Vision Entertainment Inc.|Akira Ono    Tetsuya Okubo||Animaroid Inc.|Kiyonobu Kitada    Atsuko Hashimoto","\210\117\115\117\215\220 \103 \113\117\115\210\220\222\124\105\120\110\117\206 \201\120\101\211\205\113\117\206|MEDIA.VISION ENTERTAINMENT INC.|AKIRA ONO    TETSUYA OKUBO||ANIMAROID INC.|KIYONOBU KITADA    ATSUKO HASHIMOTO"},
++        {"Movie and Ship Design Support|Worag","\210\117\115\117\215\220 \103 \120\117\207\205\113\101\115\205 \205 \202\205\204\101\206\110\117\115 \113\117\120\101\200\207\105\206|WORAG"},
++        {"Sound Production|Go Sato    Tsuyoshi Kaneko|TAMAYO    Motoaki Furukawa|BETTA FLASH","\204\102\131\113|GO SATO    TSUYOSHI KANEKO|TAMAYO    MOTOAKI FURUKAWA|BETTA FLASH"},
++        {"Tangut Language|Shintaro Arakawa|Yuko Ono    Yuji Kodaka||Mongolian Language|Rikido Tomikawa","\124\101\110\201\131\124\103\113\205\206 \223\204\217\113|SHINTARO ARAKAWA|YUKO ONO    YUJI KODAKA||\115\117\110\201\117\207\220\103\113\205\206 \223\204\217\113|RIKIDO TOMIKAWA"},
++        {"Special Thanks|Takafumi Ueoro    Toshihiro Ito|Hirotaka Kanazawa    Madoka Kitsu|Kensuke Nakamura","\117\103\117\200\101\223 \200\207\101\201\117\202\101\120\110\117\103\124\220|TAKAFUMI UEORO    TOSHIHIRO ITO|HIROTAKA KANAZAWA    MADOKA KITSU|KENSUKE NAKAMURA"},
++        {"Rynex  /  Subspace transmission","\120\101\206\110\105\113\103 / \210\117\202\210\120\117\103\124\120\101\110\103\124\102\105\110\110\101\223 \103\102\223\204\220"},
++        {"Thunder Force VI||The Legend of Wings||To be continued","THUNDER FORCE VI||\207\105\201\105\110\202\101 \117 \113\120\217\207\220\223\130||\210\120\117\202\117\207\203\105\110\205\105 \103\207\105\202\131\105\124"},
++    };
++    for(auto &line:table)if(!std::strcmp(src,line.en))return line.ru;
++    return src;
++}
++inline constexpr const char *captions[]={
++    "\224" "\202\203\131\110\201\207\205. \204\101\200\120\117\214\105\110\110\101\223 \113\117\207\117\110\205\223" "\225",
++    "\224" "\117\201\110\105\110\110\101\223 \210\207\101\110\105\124\101" "\225",
++    "\224" "\207\105\202\223\110\117\206 \117\113\105\101\110" "\225",
++    "\224" "\103\124\117\207\205\212\101 \211\105\202\105\120\101\212\205\205" "\225",
++    "\224" "\102 \210\117\201\117\110\105 \204\101 \212\105\120\200\105\120\117\115 II" "\225",
++    "\224" "\113\120\105\210\117\103\124\220 \117\120\110" "\225",
++    "\224" "\102\217\103\214\101\223 \201\117\120\201\131\207\220\223" "\225",
++    "\224" "\202\105\102\101 \117\201\110\223" "\225",
++    "\224" "\200\101\201\120\117\102\217\206 \130\105\120\131\102\205\115" "\225",
++    "\224" "\110\105\205\103\124\117\102\217\206 \204\102\105\120\220" "\225",
++    "\224" "\212\105\120\200\105\120 II" "\225",
++    "\224" "\205\115\210\105\120\101\124\117\120 \117\120\110" "\225",
++    "\224" "\205\115\210\105\120\101\124\117\120 \117\120\110" "\225",
++    "\224" "\205\115\210\105\120\101\124\117\120 \117\120\110" "\225",
++    "\224" "\102\101\103\124\205\207\220 \110\117\130\124" "\225",
++    "\224" "\202\117\210\117\207\110\205\124\105\207\220\110\101\223 \203\205\204\110\220" "\225",
++};
++inline constexpr const char *captionsEn[]={
++    "\224" "JUNGLE COLONY" "\225",
++    "\224" "FLAME PLANET" "\225",
++    "\224" "FROZEN OCEAN" "\225",
++    "\224" "FEDERATION CAPITAL" "\225",
++    "\224" "PURSUIT OF CERBERUS II" "\225",
++    "\224" "ORN FORTRESS" "\225",
++    "\224" "GARGOYLE PERFECT" "\225",
++    "\224" "FLAME MAIDEN" "\225",
++    "\224" "CHERUB PURPLE" "\225",
++    "\224" "BARBARIC BERSERK BEAST" "\225",
++    "\224" "CERBERUS II" "\225",
++    "\224" "ORN EMPEROR" "\225",
++    "\224" "ORN EMPEROR" "\225",
++    "\224" "ORN EMPEROR" "\225",
++    "\224" "VASTEEL NOCHT" "\225",
++    "\224" "EXTRA LIFE" "\225",
++};
++}
 diff --git a/runtime/src/disc.cpp b/runtime/src/disc.cpp
 index 62d6600..8843297 100644
 --- a/runtime/src/disc.cpp
@@ -1940,16 +2162,18 @@ index 467c646..5e53788 100644
      if (presents < 4) std::fprintf(stderr, "[deko] present #%u done\n", ++presents);
      static bool logged_first_frame = false;
 diff --git a/runtime/src/gs/gpu/gpu.cpp b/runtime/src/gs/gpu/gpu.cpp
-index 4426e0f..a94cd43 100644
+index 4426e0f..832d902 100644
 --- a/runtime/src/gs/gpu/gpu.cpp
 +++ b/runtime/src/gs/gpu/gpu.cpp
-@@ -1,2 +1,5 @@
+@@ -1,2 +1,7 @@
++#include "ps2/tf6_caption.hpp"
++#include "ps2/tf6_film.hpp"
 +#include "ps2/tf6_meter.hpp"
 +#include "ps2/tf6_aspect.hpp"
 +#include "ps2/tf6_scan.hpp"
  #include "gpu.hpp"
  #include "../queue.hpp"
-@@ -123,4 +126,22 @@ std::uint32_t g_frame_latency = 0;  // pictures the swap chain may keep in fligh
+@@ -123,4 +128,22 @@ std::uint32_t g_frame_latency = 0;  // pictures the swap chain may keep in fligh
  std::uint32_t g_surface_width = 0, g_surface_height = 0;
  WGPURenderPipeline g_blit = nullptr;
 +WGPURenderPipeline g_tf6_crisp = nullptr;
@@ -1972,7 +2196,7 @@ index 4426e0f..a94cd43 100644
 +} g_tf6_scan_counts;
  // PS2_BLIT_CHECK=<file>: a second present pass from that WGSL file (the blit to compare with, e.g. blit.wgsl before a change), drawn
  // with g_blit into two textures of the window's size after every timed present of a PS2_GPU_PROFILE window run; the bytes are compared
-@@ -182,4 +203,9 @@ WGPUComputePipeline g_raster_mip = nullptr;
+@@ -182,4 +205,9 @@ WGPUComputePipeline g_raster_mip = nullptr;
  // g_raster_mip); nullptr without strips.
  WGPUComputePipeline g_raster_strips = nullptr, g_raster_strips_mip = nullptr;
 +WGPUComputePipeline g_tf6_pages = nullptr;
@@ -1982,7 +2206,7 @@ index 4426e0f..a94cd43 100644
 +unsigned long long g_tf6_packed_bytes = 0, g_tf6_page_bytes = 0, g_tf6_page_jobs = 0;
  WGPUComputePipeline g_upload_packed = nullptr;  // upload_packed in gs.wgsl; null: a shader file without it
  std::thread *g_raster_mip_thread = nullptr;  // never destroyed: a running thread's destructor at exit would end the program
-@@ -203,9 +229,10 @@ struct Command {
+@@ -203,9 +231,10 @@ struct Command {
      std::uint32_t hw = 0;  // the hardware path (g_hw): 1 fill the colour image, 2 write it back, 3 a render pass (param: g_hw_passes index)
      std::uint32_t slot = 0;  // hw 1, 2 and 4: which image pair
 -    bool packed = false;  // kUpload only: most of it is 4- and 8-bit texels, for the program that writes those a word at a time
@@ -1994,7 +2218,7 @@ index 4426e0f..a94cd43 100644
 +    if (c.packed == 2) return g_tf6_pages;
      if (c.packed && g_upload_packed) return g_upload_packed;
      if (c.pipeline != kRaster) return g_pipelines[c.pipeline];
-@@ -268,8 +295,13 @@ WGPURenderPipeline g_hw_load_depth[2] = {};  // by depth image format: [1] Depth
+@@ -268,8 +297,13 @@ WGPURenderPipeline g_hw_load_depth[2] = {};  // by depth image format: [1] Depth
  std::unordered_map<std::uint32_t, WGPURenderPipeline> g_hw_draw;
  WGPUShaderModule g_hw_module = nullptr;
 +// hw_vs maps vertex_index / 6 to the original shape. A triangle uses
@@ -2008,20 +2232,53 @@ index 4426e0f..a94cd43 100644
 +    bool triangles = false;  // old captures use the six-vertex path
  };
  struct HwPass {
-@@ -295,4 +327,5 @@ struct HwImages {
+@@ -295,4 +329,5 @@ struct HwImages {
      int rx0 = 0, ry0 = 0, rx1 = -1, ry1 = -1;  // valid
      int dx0 = 0, dy0 = 0, dx1 = -1, dy1 = -1;  // drawn, not written back
 +    bool deferred_z = false;
      bool zloaded = false;                      // the depth image holds the box (always, unless PS2_GS_HW_LAZY_Z)
      int sx0 = 0, sy0 = 0, sx1 = -1, sy1 = -1;  // PS2_GS_HW_PARTIAL: part of the retained box an upload changed under the image (in image coords)
-@@ -836,5 +869,5 @@ struct SetupCache {
+@@ -549,4 +584,14 @@ struct ClutBand {
+ };
+ ClutBand g_clut_state[32];
++// Keep palette slots across submits in one bounded allocation epoch. No
++// recycled slot is visible through an old lookup. Track sources of inactive
++// entries too, as their palettes can be requested again after a VRAM write.
++bool g_tf6_palettes=false;
++unsigned g_tf6_reserved=0;
++Range g_tf6_sources;
++inline void tf6_include_sources() {
++    for(const auto &b:g_clut_state)
++        if(b.key)g_tf6_sources.add(b.range.lo,b.range.hi);
++}
+ std::unordered_map<std::uint64_t, std::uint32_t> g_clut_reuse;
+
+@@ -576,8 +621,16 @@ inline void clut_invalidate_range(const Range &r, std::uint8_t planes = 3u) {
+     }
+     (void)planes;
+-    if (any) g_clut_reuse.clear();
++    if(any || (g_tf6_palettes && g_tf6_sources.overlaps(r.lo,r.hi))) {
++        g_clut_reuse.clear();
++        g_tf6_sources={};
++        if(g_tf6_palettes)tf6_include_sources();
++    }
+ }
+
+ inline void clut_reset_reuse() {
++    if(g_tf6_palettes && g_tf6_reserved+2<kClutSlots)return;
++    g_tf6_reserved=0;
++    g_tf6_sources={};
++    if(g_tf6_palettes)tf6_include_sources();
+     g_clut_reuse.clear();
+     g_clut_alloc = g_clut_slot;
+@@ -836,5 +889,5 @@ struct SetupCache {
 
  struct PreOp {
 -    bool clut = false;
 +    bool clut = false, pages = false, direct_fx = false;
      std::uint8_t planes = 3u;
      std::uint32_t rec[12] = {};
-@@ -1304,5 +1337,30 @@ constexpr std::uint32_t kCacheWords = 4u << 20;
+@@ -1304,5 +1357,30 @@ constexpr std::uint32_t kCacheWords = 4u << 20;
  constexpr std::size_t kCacheMinBytes = 256;
 
 +// Full rows of contiguous PSMT8 pages. Every destination byte is written
@@ -2052,7 +2309,7 @@ index 4426e0f..a94cd43 100644
 +    unsigned page_stride;
      std::uint64_t key;
      std::uint32_t offset, words;
-@@ -1341,9 +1399,9 @@ std::uint64_t content_key(const std::uint8_t *p, std::size_t n) {
+@@ -1341,9 +1419,9 @@ std::uint64_t content_key(const std::uint8_t *p, std::size_t n) {
  }
 
 -bool cache_find(std::uint64_t key, const std::uint8_t *bytes, std::size_t n, std::uint32_t &offset) {
@@ -2064,14 +2321,14 @@ index 4426e0f..a94cd43 100644
 +        if (e.page_stride != stride || e.bytes != n || std::memcmp(g_cache_copy.data() + e.offset, bytes, n) != 0) continue;
          e.used = g_serial;
          offset = e.offset;
-@@ -1356,5 +1414,5 @@ bool cache_find(std::uint64_t key, const std::uint8_t *bytes, std::size_t n, std
+@@ -1356,5 +1434,5 @@ bool cache_find(std::uint64_t key, const std::uint8_t *bytes, std::size_t n, std
  void flush_pending_vram_copies();
 
 -bool cache_insert(std::uint64_t key, const std::uint8_t *bytes, std::size_t n, std::uint32_t &offset) {
 +bool cache_insert(unsigned stride, std::uint64_t key, const std::uint8_t *bytes, std::size_t n, std::uint32_t &offset) {
      const auto words = static_cast<std::uint32_t>((n + 3) / 4 + 1);
      if (words > kCacheWords / 4) return false;
-@@ -1385,6 +1443,14 @@ bool cache_insert(std::uint64_t key, const std::uint8_t *bytes, std::size_t n, s
+@@ -1385,6 +1463,14 @@ bool cache_insert(std::uint64_t key, const std::uint8_t *bytes, std::size_t n, s
      std::memcpy(to, bytes, n);
      post::drain();
 +    if (stride) {
@@ -2087,7 +2344,7 @@ index 4426e0f..a94cd43 100644
 +    g_cache_ring.push_back({stride,key, offset, words, n, g_serial, ++g_cache_uids});
      g_cache_uid = g_cache_uids;
      g_cache_index.emplace(key, &g_cache_ring.back());
-@@ -1623,4 +1689,27 @@ bool id_upload(const std::uint32_t *rec, std::uint64_t content) {
+@@ -1623,4 +1709,27 @@ bool id_upload(const std::uint32_t *rec, std::uint64_t content) {
      fmt_words(psm, rec[0], rec[1], f);
      bool changed = false;
 +    // Iterate whole PSMT8 blocks in exactly the generic cell order. Once
@@ -2115,14 +2372,14 @@ index 4426e0f..a94cd43 100644
 +    }
      for_cells(f, x0, y0, x1, y1, [&](std::uint32_t b, std::uint32_t cx0, std::uint32_t cy0, std::uint32_t cx1, std::uint32_t cy1) {
          const bool full = whole_words && cx0 >= x0 && cx1 <= x1 && cy0 >= full0 && cy1 < full_end;
-@@ -1694,5 +1783,5 @@ struct TexMemo {
+@@ -1694,5 +1803,5 @@ struct TexMemo {
  std::unordered_map<std::uint64_t, TexMemo> g_tex_memo;
 
 -bool texture_id_of(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, std::uint32_t tw, std::uint32_t th, const std::uint32_t *f, std::uint64_t &ident) {
 +bool texture_id_of(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, std::uint32_t tw, std::uint32_t th, const std::uint32_t *f, std::uint64_t &ident, bool cached_only = false) {
      const std::uint64_t key = mix64(mix64(mix64(bp, bw), psm), tw | (th << 8));
      auto it = g_tex_memo.find(key);
-@@ -1708,5 +1797,7 @@ bool texture_id_of(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, std::u
+@@ -1708,5 +1817,7 @@ bool texture_id_of(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, std::u
              return !m.picture;
          }
 +        if (cached_only) return false;
@@ -2130,7 +2387,7 @@ index 4426e0f..a94cd43 100644
 +        if (cached_only) return false;
          if (g_tex_memo.size() >= 4096) g_tex_memo.clear();
          it = g_tex_memo.emplace(key, TexMemo{}).first;
-@@ -1739,9 +1830,15 @@ bool texture_id(const std::uint32_t *w, std::uint64_t &ident) {
+@@ -1739,9 +1850,15 @@ bool texture_id(const std::uint32_t *w, std::uint64_t &ident) {
  struct Kept {
      std::uint32_t key[8];
 -    std::uint64_t pal, ident, used, batch;
@@ -2147,20 +2404,20 @@ index 4426e0f..a94cd43 100644
 +unsigned long long g_resident_same = 0, g_resident_hits = 0, g_resident_small = 0, g_resident_pixels = 0;
  std::vector<std::uint32_t> g_kept_free;
  std::unordered_multimap<std::uint64_t, std::uint32_t> g_kept_index;
-@@ -1807,4 +1904,5 @@ std::unordered_map<std::uint64_t, PackNameMemo> g_pack_hash_memo;
+@@ -1807,4 +1924,5 @@ std::unordered_map<std::uint64_t, PackNameMemo> g_pack_hash_memo;
  void dec_reset() {
      g_kept.clear();
 +    g_resident_hint.fill(ResidentHint{});
      g_kept_free.clear();
      g_kept_index.clear();
-@@ -3835,5 +3933,5 @@ void plan_decodes(std::uint32_t prims) {
+@@ -3835,5 +3953,5 @@ void plan_decodes(std::uint32_t prims) {
                      Kept &e = g_kept[at];
                      std::copy(key, key + 8, e.key);
 -                    e.pal = pal, e.ident = ident, e.used = g_serial, e.batch = g_dec_batch, e.offset = offset, e.order = tw + th, e.live = true;
 +                    e.pal = pal, e.ident = ident, e.used = e.created = g_serial, e.batch = g_dec_batch, e.offset = offset, e.order = tw + th, e.live = true;
                      g_kept_index.emplace(kept_hash(key, pal, ident), at);
                      ++g_dec_count.decoded;
-@@ -3907,22 +4005,31 @@ void hw_forget(const Range &r) {
+@@ -3907,22 +4025,31 @@ void hw_forget(const Range &r) {
  }
 
 -// After the batch's textures are in video memory: decide, write the offsets into the setups in the arena and dispatch the decodes.
@@ -2205,7 +2462,7 @@ index 4426e0f..a94cd43 100644
 +        if (particle && (!g_tf6_particle_cache || w[13] != 1u)) continue;
          std::uint32_t key[10];
          for (int k = 0; k < 10; ++k) key[k] = w[kKey[k]];
-@@ -3947,45 +4054,86 @@ void hw_plan_decodes(const Batch &b, const std::uint32_t *heads, std::uint32_t s
+@@ -3947,45 +4074,86 @@ void hw_plan_decodes(const Batch &b, const std::uint32_t *heads, std::uint32_t s
              // cache the software path keeps across submits (g_kept), found again by content: Tekken Tag sends the same texture bytes every
              // frame, and the per-submit decodes above started over every frame. n is the coverage factor for these (the decode is paid once).
 -            if (g_hw_dec_keep && words > covered[i] * g_hw_dec_keep) ++g_hw_keep_why[0];
@@ -2326,7 +2583,7 @@ index 4426e0f..a94cd43 100644
 +            if (particle) continue;
              const std::uint32_t tw = w[15] & 0xFFu, th = w[15] >> 8;
              const std::uint32_t words = 1u << (tw + th);
-@@ -4313,7 +4461,8 @@ struct HwWhy {
+@@ -4313,7 +4481,8 @@ struct HwWhy {
 
  // Video memory takes what was drawn into the images and not written back yet
 -void hw_write_back(int slot) {
@@ -2336,7 +2593,7 @@ index 4426e0f..a94cd43 100644
 +    if (defer_z && h.deferred_z && !h.dirty) return;
      const Range drawn = hw_drawn_range(h);
      hw_forget(drawn);
-@@ -4342,4 +4491,12 @@ void hw_write_back(int slot) {
+@@ -4342,4 +4511,12 @@ void hw_write_back(int slot) {
          ++g_hw_why.back_colour;
      }
 +    h.deferred_z = defer_z && h.zdirty;
@@ -2349,13 +2606,13 @@ index 4426e0f..a94cd43 100644
 +    }
      const bool back_depth_made = h.zdirty;
      if (h.zdirty) {
-@@ -4371,4 +4528,5 @@ void hw_touch(const Range &r, bool write, std::uint8_t planes = 3u, const PreOp
+@@ -4371,4 +4548,5 @@ void hw_touch(const Range &r, bool write, std::uint8_t planes = 3u, const PreOp
              continue;
          }
 +        if (h.deferred_z && r.hi > kMemorySize) hw_write_back(i);
          const std::uint8_t cp = h.written_planes;
          const std::uint8_t zp = psm_planes(h.zpsm);
-@@ -4512,6 +4670,66 @@ void hw_sync_all() {
+@@ -4512,6 +4690,66 @@ void hw_sync_all() {
 
  // Video memory is only read from here on (the display): bring it up to date, the images stay good.
 -void hw_sync_for_reading() {
@@ -2424,7 +2681,7 @@ index 4426e0f..a94cd43 100644
 +    return slot;
  }
 
-@@ -4613,4 +4831,55 @@ static inline std::uint32_t hw_fbmsk_channels(std::uint32_t fbmsk, std::uint32_t
+@@ -4613,4 +4851,55 @@ static inline std::uint32_t hw_fbmsk_channels(std::uint32_t fbmsk, std::uint32_t
  }
 
 +bool hw_depth_replaced(const Batch &b, std::uint32_t prims, int dlx0, int dly0, int dlx1, int dly1) {
@@ -2480,7 +2737,7 @@ index 4426e0f..a94cd43 100644
 +
  void hw_invalidate_overlaps(int slot, const Batch &b, int bx0, int by0, int bx1, int by1, bool need_z) {
      const Range mine_c = region(b.fbp, b.fbw, b.fpsm, bx0, by0, bx1, by1);
-@@ -4626,9 +4895,23 @@ void hw_invalidate_overlaps(int slot, const Batch &b, int bx0, int by0, int bx1,
+@@ -4626,9 +4915,23 @@ void hw_invalidate_overlaps(int slot, const Batch &b, int bx0, int by0, int bx1,
                                           (b.zwrite && theirs_z.overlaps(mine_z.lo, mine_z.hi)));
          if (!c_hit && !z_hit) continue;
 +        // The next frame uses the same depth memory with a different colour
@@ -2505,7 +2762,7 @@ index 4426e0f..a94cd43 100644
 +            if (c_hit || t.zdirty || !tf6_page(t) || !tf6_direct()) hw_write_back(i);
              const bool same_layout = t.fbp == b.fbp && t.fbw == b.fbw && t.fpsm == b.fpsm;
              const int ox0 = same_layout ? std::max(t.rx0, bx0) : t.rx0;
-@@ -4895,16 +5178,14 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
+@@ -4895,16 +5198,14 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
      static thread_local std::vector<std::uint32_t> head_words;
      head_words.resize(static_cast<std::size_t>(prims) * kHeadWords);
 -    {
@@ -2531,20 +2788,20 @@ index 4426e0f..a94cd43 100644
 -    if (rt_slot < 0) hw_plan_decodes(b, heads, setup_offset, prims);
      // the pair that holds these buffers, or else an empty one, or else the one drawn into longest ago
      int slot = -1;
-@@ -4999,4 +5280,5 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
+@@ -4999,4 +5300,5 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
      g_hw_current = slot;
      HwImages &h = g_hw_slot[slot];
 +    if (h.deferred_z) hw_write_back(slot);
      h.used = ++g_hw_tick;
      // PS2_GS_HW_LAZY_Z=1: depth is loaded only for batches that read or write it. Post-processing passes do neither (Tekken 5 even
-@@ -5005,5 +5287,5 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
+@@ -5005,5 +5307,5 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
      bool need_z = !lazy_z;
      for (std::uint32_t i = 0; i < prims && !need_z; ++i) {
 -        const std::uint32_t *v = b.setups.data() + static_cast<std::size_t>(b.prims[static_cast<std::size_t>(i) * kPrimWords]) * kSetupWords;
 +        const std::uint32_t *v = b.setups.data() + static_cast<std::size_t>(heads[static_cast<std::size_t>(i) * kHeadWords]) * kSetupWords;
          need_z = (v[0] & 512u) && (((v[7] >> 8) & 3u) >= 2u || !(v[0] & 32u));  // a test that compares, or a write
      }
-@@ -5042,4 +5324,8 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
+@@ -5042,4 +5344,8 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
      if (stats && g_hw_why.batches % 4000 == 0) {
          std::fprintf(stderr, "[gshw] draws %llu (split %llu, of them blended %llu); shapes %llu, in split draws %llu\n", g_runs_all, g_runs_split, g_runs_split_blend, g_prims_all, g_prims_split);
 +        if (g_tf6_pages) std::fprintf(stderr, "[tf6] cached pages jobs=%llu bytes=%llu converted=%llu\n",
@@ -2553,21 +2810,21 @@ index 4426e0f..a94cd43 100644
 +            g_resident_same, g_resident_hits, g_resident_small, g_resident_pixels);
          std::fprintf(stderr, "[gshw] decodes %llu (%llu texels), reused %llu, kept found %llu, read in place %llu\n", g_hw_dec_n, g_hw_dec_words, g_hw_dec_reused, g_hw_dec_kept_found, g_hw_dec_skipped);
          std::fprintf(stderr, "[gshw] kept decode refused: coverage %llu, no texture id %llu, no room %llu, size or region %llu\n", g_hw_keep_why[0], g_hw_keep_why[1], g_hw_keep_why[2], g_hw_keep_why[3]);
-@@ -5063,5 +5349,5 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
+@@ -5063,5 +5369,5 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
              bool depth = false;
              for (std::uint32_t i = 0; i < prims && !depth; ++i) {
 -                const std::uint32_t *v = b.setups.data() + static_cast<std::size_t>(b.prims[static_cast<std::size_t>(i) * kPrimWords]) * kSetupWords;
 +                const std::uint32_t *v = b.setups.data() + static_cast<std::size_t>(heads[static_cast<std::size_t>(i) * kHeadWords]) * kSetupWords;
                  depth = (v[0] & 512u) && (((v[7] >> 8) & 3u) >= 2u || !(v[0] & 32u));
              }
-@@ -5093,5 +5379,5 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
+@@ -5093,5 +5399,5 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
          if (whole) {
              for (std::uint32_t i = 0; i < prims; ++i) {
 -                const std::uint32_t *sc = b.setups.data() + static_cast<std::size_t>(b.prims[static_cast<std::size_t>(i) * kPrimWords]) * kSetupWords;
 +                const std::uint32_t *sc = b.setups.data() + static_cast<std::size_t>(heads[static_cast<std::size_t>(i) * kHeadWords]) * kSetupWords;
                  const int last = static_cast<int>(kHwSize) - 1;
                  lx0 = std::min(lx0, std::min(static_cast<int>(sc[10] & 0x7FFu), last));
-@@ -5173,47 +5459,12 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
+@@ -5173,47 +5479,12 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
          h.zstale = false;
      }
 -    if (load_z && prims > 0 && prims <= 128) {
@@ -2623,7 +2880,7 @@ index 4426e0f..a94cd43 100644
 +                         (unsigned long long)loads, (unsigned long long)avoided);
      }
      // word 4: the 16-bit depth image's rounding made a truncation like the GS's (hw_vs); words 6-8: RT source base, bw & max coords
-@@ -5284,5 +5535,12 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
+@@ -5284,5 +5555,12 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
          else if (can_discard) variant = 1u;
          else if (!(s[0] & 2u)) variant = 2u;
 -        else if (!(dec_generic & 1u) && g_arena.data()[setup_offset + static_cast<std::size_t>(rec[0]) * kSetupWords + 24] != 0xFFFFFFFFu) variant = 3u;
@@ -2637,7 +2894,7 @@ index 4426e0f..a94cd43 100644
 +                 g_arena.data()[setup_offset + static_cast<std::size_t>(rec[0]) * kSetupWords + 24] != 0xFFFFFFFFu) variant = 3u;
          const std::uint32_t ch = hw_fbmsk_channels(s[4], b.fpsm, nullptr);
          if (ch != 0u) color_written = true;
-@@ -5307,9 +5565,13 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
+@@ -5307,9 +5585,13 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
          memo[rec[0]] = keys[i] | static_cast<std::uint64_t>(fixes[i]) << 32;
      }
 -    if (const std::uint32_t *order = hw_group_shapes(heads, keys.data(), fixes.data(), prims))
@@ -2654,14 +2911,14 @@ index 4426e0f..a94cd43 100644
 +        } else {
              // a split run's second draw (the depth) follows its first
              if (!pass.runs.empty() && (pass.runs.back().key >> 16 & 3u) == 1u) {
-@@ -5318,5 +5580,5 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
+@@ -5318,5 +5600,5 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
                  pass.runs.push_back(fail);
              }
 -            pass.runs.push_back({keys[i], fixes[i], i, 1, pass.draw_param, x0, y0, x1, y1});
 +            pass.runs.push_back({keys[i], fixes[i], i, 1, pass.draw_param, x0, y0, x1, y1, triangle});
          }
      }
-@@ -5730,7 +5992,18 @@ void emit_pre() {
+@@ -5730,7 +6012,18 @@ void emit_pre() {
      std::size_t i = 0;
      while (i < g_pre.size()) {
 +        if (g_pre[i].pages) {
@@ -2681,7 +2938,7 @@ index 4426e0f..a94cd43 100644
 +        while (j < g_pre.size() && !g_pre[j].pages && g_pre[j].clut == clut) {
              bool overlap = false;
              if (!clut)
-@@ -5744,12 +6017,14 @@ void emit_pre() {
+@@ -5744,12 +6037,14 @@ void emit_pre() {
          if (g_emit.on) ++g_emit.groups;
          const std::uint32_t count = static_cast<std::uint32_t>(j - i);
 +        bool direct_fx = false;
@@ -2697,7 +2954,7 @@ index 4426e0f..a94cd43 100644
 +        const bool packed = !direct_fx && narrow * 2 > texels;
          if (!clut && g_upload_blocks) {  // the uploads in 8 x 8 squares (upload in gs.wgsl, prm(3) = 1), when every record allows it
              bool fits = true;
-@@ -5851,10 +6126,25 @@ std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uin
+@@ -5851,10 +6146,26 @@ std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uin
      std::uint32_t offset = 0, source = 0;
      std::uint64_t upload_key = 0;
 -    if (n >= kCacheMinBytes) {
@@ -2709,7 +2966,8 @@ index 4426e0f..a94cd43 100644
 +    if (op.direct_fx) {
 +        upload_key = content_key(bytes, n);
 +        static unsigned samples = 0;
-+        if (samples < 128 && im.dbp >= 15641 && im.dbp <= 15713) {
++        static const bool trace_fx=std::getenv("TF6_COUNTS")!=nullptr;
++        if (trace_fx && samples < 128 && im.dbp >= 15641 && im.dbp <= 15713) {
 +            ++samples;
 +            std::fprintf(stderr, "[tf6-fx] f%llu dbp=%u source=%016llx\n", (unsigned long long)frame_count(),
 +                         im.dbp, (unsigned long long)upload_key);
@@ -2726,7 +2984,7 @@ index 4426e0f..a94cd43 100644
 +            cached = cache_insert(stride,key, bytes, n, offset);
              // The ring cannot evict its oldest entry while the pending submit reads it. A texture drawn every frame
              // is read again before the next insert, so without a submit here the cache would take nothing new
-@@ -5863,8 +6153,11 @@ std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uin
+@@ -5863,8 +6174,11 @@ std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uin
                  emit_all();
                  submit(nullptr);
 -                cached = cache_insert(key, bytes, n, offset);
@@ -2740,14 +2998,14 @@ index 4426e0f..a94cd43 100644
 +        }
          if (g_cache_seen.size() > 65536) g_cache_seen.clear();
      } else if ((g_tex_overrides_enabled || g_tex_dump_enabled || !g_tex_pack.empty()) && im.done == 0 && n >= 64) {
-@@ -5907,5 +6200,5 @@ std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uin
+@@ -5907,5 +6221,5 @@ std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uin
      static const std::uint32_t skip_lo = std::getenv("PS2_UPLOAD_SKIP_LO") ? std::strtoul(std::getenv("PS2_UPLOAD_SKIP_LO"), nullptr, 16) : 0u;
      static const std::uint32_t skip_hi = std::getenv("PS2_UPLOAD_SKIP_HI") ? std::strtoul(std::getenv("PS2_UPLOAD_SKIP_HI"), nullptr, 16) : 0x3FFFu;
 -    if (skip_same && !upload_changed && ((skip_psm >> (im.dpsm & 63u)) & 1u) && im.dbp >= skip_lo && im.dbp <= skip_hi && !g_live && !g_bench.capturing && !hw_slots_overlap(op.range, op.planes) && !g_pre.empty() && g_pre.back().image == op.image &&
 +    if (skip_same && !op.direct_fx && !upload_changed && ((skip_psm >> (im.dpsm & 63u)) & 1u) && im.dbp >= skip_lo && im.dbp <= skip_hi && !g_live && !g_bench.capturing && !hw_slots_overlap(op.range, op.planes) && !g_pre.empty() && g_pre.back().image == op.image &&
          std::memcmp(g_pre.back().rec, op.rec, sizeof op.rec) == 0) {
          g_pre.pop_back();
-@@ -5994,10 +6287,12 @@ void flush_image() {
+@@ -5994,10 +6308,12 @@ void flush_image() {
 
  // `reads_only`: what follows leaves video memory as it is (the display), so with several image pairs they stay good across it.
 -void flush_all(bool reads_only = false) {
@@ -2762,35 +3020,39 @@ index 4426e0f..a94cd43 100644
 +    return slot;
  }
 
-@@ -6090,5 +6385,5 @@ void run(Job &j) {
+@@ -6090,5 +6406,5 @@ void run(Job &j) {
      POST_STEP("polled");
      if (j.view) {
 -        wgpuSurfacePresent(g_surface);
 +        if (wgpuSurfacePresent(g_surface) == WGPUStatus_Success) tf6::meter::presented();
          POST_STEP("presented");
          wgpuTextureViewRelease(j.view);
-@@ -6304,5 +6599,43 @@ void ensure_capacity() {
+@@ -6304,5 +6620,76 @@ void ensure_capacity() {
  // The picture onto the window's texture: the blit (blit.wgsl) and the overlay panel, one render pass. With `pipeline` (PS2_BLIT_CHECK)
  // that present pass instead of g_blit, and no overlay.
 -void encode_present(WGPUCommandEncoder enc, WGPUTextureView view, const WGPUPassTimestampWrites *timestamps, WGPURenderPipeline pipeline = nullptr) {
 +// The existing nearest blit is compiled for both Switch backends. No extra
 +// shader, render target, GPU fence or transfer back to the CPU is needed.
-+WGPUBuffer meter_image = nullptr, meter_params = nullptr;
-+WGPUBindGroup meter_group = nullptr;
-+void draw_fps(WGPURenderPassEncoder rp) {
-+    using namespace tf6::meter;
-+    if (!on || g_surface_width < W+6 || g_surface_height < H+12) return;
++struct Tf6Panel {
++    WGPUBuffer image=nullptr, params=nullptr;
++    WGPUBindGroup group=nullptr;
++};
++Tf6Panel fps_panel, cue_panel;
++void panel_draw(WGPURenderPassEncoder rp,Tf6Panel &panel,unsigned W,unsigned H,
++                const void *pixels,unsigned x,unsigned y,unsigned zoom,bool dirty) {
++    auto &[meter_image,meter_params,meter_group]=panel;
++    const unsigned bytes=W*H*4;
 +    static const bool shot = std::getenv("PS2_DEKO_SHOT") != nullptr;
 +    if (shot) return;
 +    const bool first = !meter_group;
 +    if (first) {
-+        if (!meter_image) meter_image = make_buffer(sizeof pixels, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
++        if (!meter_image) meter_image = make_buffer(bytes, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
 +        if (!meter_params) meter_params = make_buffer(32, WGPUBufferUsage_Uniform | WGPUBufferUsage_CopyDst);
 +        if (!meter_image || !meter_params) return;
 +        WGPUBindGroupEntry be[2] = {WGPU_BIND_GROUP_ENTRY_INIT, WGPU_BIND_GROUP_ENTRY_INIT};
 +        be[0].binding = 0;
 +        be[0].buffer = meter_image;
-+        be[0].size = sizeof pixels;
++        be[0].size = bytes;
 +        be[1].binding = 1;
 +        be[1].buffer = meter_params;
 +        be[1].size = 32;
@@ -2803,18 +3065,47 @@ index 4426e0f..a94cd43 100644
 +        const std::uint32_t params[8] = {W,H,0,0,0,W,H,1u<<12};
 +        wgpuQueueWriteBuffer(g_queue, meter_params, 0, params, sizeof params);
 +    }
-+    if (refresh(first)) wgpuQueueWriteBuffer(g_queue, meter_image, 0, pixels.data(), sizeof pixels);
-+    const unsigned y = g_surface_height-H-(g_options.widescreen && g_surface_height >= 400 ? g_surface_height/8 : 12);
-+    wgpuRenderPassEncoderSetViewport(rp, 6.0f, float(y), W, H, 0, 1);
-+    wgpuRenderPassEncoderSetScissorRect(rp, 6, y, W, H);
-+    wgpuRenderPassEncoderSetBindGroup(rp, 0, meter_group, 0, nullptr);
-+    wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
++    if (first || dirty) wgpuQueueWriteBuffer(g_queue, meter_image, 0, pixels, bytes);
++    wgpuRenderPassEncoderSetViewport(rp,float(x),float(y),float(W*zoom),float(H*zoom),0,1);
++    wgpuRenderPassEncoderSetScissorRect(rp,x,y,W*zoom,H*zoom);
++    wgpuRenderPassEncoderSetBindGroup(rp,0,meter_group,0,nullptr);
++    wgpuRenderPassEncoderDraw(rp,3,1,0,0);
++}
++void draw_fps(WGPURenderPassEncoder rp) {
++    using namespace tf6::meter;
++    if(!on || g_surface_width<W+6 || g_surface_height<H+12)return;
++    const unsigned y = g_surface_height-H-(g_options.widescreen && g_surface_height>=400 ? g_surface_height/8 : 12);
++    panel_draw(rp,fps_panel,W,H,pixels.data(),6,y,1,refresh(!fps_panel.group));
++}
++std::array<std::uint32_t,224*13> cue_pixels;
++bool cue_visible(bool &dirty) {
++    using namespace tf6;
++    static unsigned left=0;
++    const unsigned id=caption::pending.exchange(0,std::memory_order_relaxed);
++    dirty=false;
++    if(id && id<=16) {
++        const char *t=(locale::russian()?locale::captions:locale::captionsEn)[id-1];
++        const auto n=std::strlen(t);
++        if(n*6>216)return false;
++        cue_pixels.fill(0xff201209u);
++        for(unsigned i=0;i<n;++i) {
++            const auto *bits=film::bitmap(t[i]);
++            if(!bits)continue;
++            for(unsigned col=0;col<5;++col)for(unsigned y=0;y<7;++y)
++                if((bits[col]>>y)&1u)cue_pixels[(y+3)*224+(224-n*6)/2+i*6+col]=0xfff8fcffu;
++        }
++        dirty=true;
++        left=id<=6?100:150;
++    }
++    if(!left)return false;
++    --left;
++    return true;
 +}
 +
 +void encode_present(WGPUCommandEncoder enc, WGPUTextureView view, const WGPUPassTimestampWrites *timestamps, WGPURenderPipeline pipeline = nullptr, int sample_slot = -1) {
      WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
      color.view = view;
-@@ -6316,10 +6649,19 @@ void encode_present(WGPUCommandEncoder enc, WGPUTextureView view, const WGPUPass
+@@ -6316,10 +6703,27 @@ void encode_present(WGPUCommandEncoder enc, WGPUTextureView view, const WGPUPass
      WGPURenderPassEncoder rp = wgpuCommandEncoderBeginRenderPass(enc, &rd);
      const float w = static_cast<float>(g_surface_width), h = static_cast<float>(g_surface_height);
 -    const float aspect = g_options.widescreen ? 16.0f / 9.0f : 4.0f / 3.0f;
@@ -2832,18 +3123,26 @@ index 4426e0f..a94cd43 100644
 +    wgpuRenderPassEncoderSetBindGroup(rp, 0, sample_slot >= 0 ? g_hw_surface[sample_slot].rt_group : g_blit_group, 0, nullptr);
      wgpuRenderPassEncoderDraw(rp, 3, 1, 0, 0);
 +    if (!pipeline && !g_overlay.on) {
-+        if (sample_slot >= 0 && tf6::meter::on.load()) wgpuRenderPassEncoderSetPipeline(rp, normal);
-+        draw_fps(rp);
++        bool dirty;
++        const bool show=cue_visible(dirty) && g_surface_width>=224 && g_surface_height>=64;
++        const bool meter=tf6::meter::on.load();
++        if(sample_slot>=0 && (meter || show))wgpuRenderPassEncoderSetPipeline(rp,normal);
++        if(show) {
++            const unsigned z=std::min(3u,g_surface_width/224u);
++            panel_draw(rp,cue_panel,224,13,cue_pixels.data(),(g_surface_width-224*z)/2,
++                       g_surface_height-13*z-g_surface_height/16,z,dirty);
++        }
++        if(meter)draw_fps(rp);
 +    }
      if (!pipeline && g_overlay.on && g_overlay.group && g_surface_width && g_surface_height) {
          // the panel's own rectangle, cut to the window (a window made smaller than the panel shows its top left part)
-@@ -6636,5 +6978,4 @@ struct GsCap2 {
+@@ -6636,5 +7040,4 @@ struct GsCap2 {
  GsCap2 g_gscap2;
  bool g_gsreplay_skip_prepare = false;  // submit() skips finish_tiles/place_shapes (gsreplay2_run restored final state)
 -std::atomic<bool> g_gsreplay_active{false};  // gsreplay2_run is feeding: present() must not flush/submit (it would take the feeder's restored state with zeroed display regs)
 
  // GSR2 replay ring: immutable feeder snapshots. The feeder fills slot[write % kReplaySlots] from the
-@@ -6731,4 +7072,27 @@ void submit(WGPUTextureView present_view = nullptr) {
+@@ -6731,4 +7134,27 @@ void submit(WGPUTextureView present_view = nullptr) {
          enc = wgpuDeviceCreateCommandEncoder(g_device, nullptr);
      }
 +    // Resolve an older, deferred picture before it is read or overwritten.
@@ -2871,7 +3170,7 @@ index 4426e0f..a94cd43 100644
 +    }
      if (card_work) hw::live_encode_stage(enc);
      WGPUPassTimestampWrites writes = WGPU_PASS_TIMESTAMP_WRITES_INIT;
-@@ -6745,5 +7109,6 @@ void submit(WGPUTextureView present_view = nullptr) {
+@@ -6745,5 +7171,6 @@ void submit(WGPUTextureView present_view = nullptr) {
      }
      Pipeline current = kPipelines;
 -    bool current_mip = false, current_strips = false, current_packed = false;  // a batch kept per strip runs another program (g_raster_strips)
@@ -2879,7 +3178,7 @@ index 4426e0f..a94cd43 100644
 +    bool current_mip = false, current_strips = false;  // a batch kept per strip runs another program (g_raster_strips)
      ++g_submits;
      ++g_total_passes;
-@@ -6783,4 +7148,29 @@ void submit(WGPUTextureView present_view = nullptr) {
+@@ -6783,4 +7210,29 @@ void submit(WGPUTextureView present_view = nullptr) {
                  pass = nullptr;
              }
 +            if (c.hw == 7) {
@@ -2909,7 +3208,7 @@ index 4426e0f..a94cd43 100644
 +            }
              const HwPass &hp = g_hw_passes[c.param];
              if (hp.rt_slot >= 0 && hp.rt_copy && hp.rcx1 >= hp.rcx0 && hp.rcy1 >= hp.rcy0) {
-@@ -6838,12 +7228,31 @@ void submit(WGPUTextureView present_view = nullptr) {
+@@ -6838,12 +7290,31 @@ void submit(WGPUTextureView present_view = nullptr) {
              }
              std::uint32_t bound = ~0u;
 -            if (hp.rt_slot >= 0) {
@@ -2946,7 +3245,7 @@ index 4426e0f..a94cd43 100644
 +                }
                  if (run.draw_param != bound) {
                      const std::uint32_t draw_offset = run.draw_param * kParamStride;
-@@ -6859,9 +7268,39 @@ void submit(WGPUTextureView present_view = nullptr) {
+@@ -6859,9 +7330,39 @@ void submit(WGPUTextureView present_view = nullptr) {
                      scissor[3] = run.y1;
                  }
 -                wgpuRenderPassEncoderSetPipeline(rp, pipeline);
@@ -2991,14 +3290,14 @@ index 4426e0f..a94cd43 100644
 +                }
              }
              wgpuRenderPassEncoderEnd(rp);
-@@ -6904,5 +7343,5 @@ void submit(WGPUTextureView present_view = nullptr) {
+@@ -6904,5 +7405,5 @@ void submit(WGPUTextureView present_view = nullptr) {
      if (present_view) {
          wt::Scope s(wt::kRenderPass);
 -        encode_present(enc, present_view, nullptr);
 +        encode_present(enc, present_view, nullptr, nullptr, sample_slot);
      }
      if (async) {
-@@ -7080,5 +7519,6 @@ double bench_time(const std::vector<BenchBuffers> &bufs, unsigned skip, unsigned
+@@ -7080,5 +7581,6 @@ double bench_time(const std::vector<BenchBuffers> &bufs, unsigned skip, unsigned
              WGPUComputePassEncoder pass = wgpuCommandEncoderBeginComputePass(enc, nullptr);
              Pipeline current = kPipelines;
 -            bool current_mip = false, current_strips = false, current_packed = false;
@@ -3006,30 +3305,36 @@ index 4426e0f..a94cd43 100644
 +            bool current_mip = false, current_strips = false;
              for (std::size_t n = 0; n < g_bench.subs[i].commands.size(); ++n) {
                  const Command &c = g_bench.subs[i].commands[n];
-@@ -8112,5 +8552,5 @@ static void make_memory() {
+@@ -8112,5 +8614,5 @@ static void make_memory() {
      wgpuQueueWriteBuffer(g_queue, g_tables, 0, tables.data(), tables.size() * 4);
      g_clut = make_buffer(static_cast<std::uint64_t>(kClutSlots) * kClutEntries * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
 -    g_scratch = make_buffer((static_cast<std::uint64_t>(g_copy_words) + 2ull * g_field_words) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc);
 +    g_scratch = make_buffer((static_cast<std::uint64_t>(g_copy_words) + 2ull * g_field_words) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
      g_cache = make_buffer(static_cast<std::uint64_t>(kCacheWords) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
      const bool overrides_on = g_tex_overrides_enabled || !g_tex_pack.empty();
-@@ -8265,4 +8705,6 @@ bool init(Mode m, std::uint32_t wanted_scale) {
+@@ -8265,4 +8767,6 @@ bool init(Mode m, std::uint32_t wanted_scale) {
      if (const char *decode = std::getenv("PS2_DECODE")) g_decode = std::atoi(decode) != 0;
      g_hw_decode = os::env("PS2_HW_DECODE") == "1";
 +    g_hw_resident = os::env("PS2_HW_RESIDENT") == "1";
 +    if (g_hw_resident) std::fprintf(stderr, "[gshw] resident texture lookup on\n");
      if (const char *cover = std::getenv("PS2_HW_DECODE_COVER")) g_hw_dec_cover = std::strtoull(cover, nullptr, 10);
      if (const char *keep = std::getenv("PS2_HW_DECODE_KEEP")) g_hw_dec_keep = std::strtoull(keep, nullptr, 10);
-@@ -8427,4 +8869,6 @@ static bool compile_pipelines() {
+@@ -8427,4 +8931,6 @@ static bool compile_pipelines() {
      say_mip_line();
      if (g_raster_mip) wgpuComputePipelineRelease(g_raster_mip);
 +    if (g_tf6_pages) wgpuComputePipelineRelease(g_tf6_pages);
 +    g_tf6_pages=nullptr;
      if (g_upload_packed) wgpuComputePipelineRelease(g_upload_packed);
      g_upload_packed = nullptr;
-@@ -8467,4 +8911,17 @@ static bool compile_pipelines() {
+@@ -8467,4 +8973,23 @@ static bool compile_pipelines() {
      }
      if (strips && !(g_raster_strips = make_pipeline(kRaster, false, true))) return false;
++    g_tf6_palettes=os::env_on("TF6_PALETTES") && !g_live && !g_cap2_on && !g_bench.configured;
++    g_tf6_reserved=0;
++    g_tf6_sources={};
++    g_clut_reuse.clear();
++    for(auto &band:g_clut_state)band={};
++    g_clut_hash=0;
 +    g_tf6_ids=os::env_on("TF6_IDS");
 +    g_tf6_fx=os::env_on("TF6_FX");
 +    g_tf6_particle_cache = g_tf6_fx && os::env_on("TF6_PARTICLES");
@@ -3045,7 +3350,7 @@ index 4426e0f..a94cd43 100644
 +#endif
      if (shader_text.empty() || shader_text.find("fn upload_packed(") != std::string::npos) g_upload_packed = make_pipeline(kUpload, false, false, "upload_packed");
      std::fprintf(stderr, "[gpu] %d shaders compiled in %.0f ms\n", kPipelines, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - compile_start).count());
-@@ -8509,4 +8966,15 @@ WGPUTextureFormat hw_depth_format(bool d16 = false) {
+@@ -8509,4 +9034,15 @@ WGPUTextureFormat hw_depth_format(bool d16 = false) {
  // The images, layouts and pipelines of the hardware path
  bool hw_init() {
 +    if (os::env_on("TF6_INDEX") && !g_tf6_indices) {
@@ -3061,7 +3366,7 @@ index 4426e0f..a94cd43 100644
 +    }
      const auto texture = [](WGPUTextureFormat format, WGPUTextureUsage usage) {
          WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
-@@ -8671,16 +9139,23 @@ bool hw_init() {
+@@ -8671,16 +9207,23 @@ bool hw_init() {
      cd.compute.entryPoint = view("hw_load_color");
      g_hw_load = wgpuDeviceCreateComputePipeline(g_device, &cd);
 -    cd.compute.entryPoint = view("hw_load_color_pg");
@@ -3090,7 +3395,47 @@ index 4426e0f..a94cd43 100644
 +    if (page_mode && (!g_hw_load_pg || !g_hw_back_pg)) return false;
 
      g_hw_load_depth[0] = hw_render_pipeline("hw_full_vs", "hw_load_depth", false, true, WGPUCompareFunction_Always, nullptr);
-@@ -10463,4 +10938,38 @@ bool attach_surface(const SurfaceTarget &target) {
+@@ -9808,5 +10351,9 @@ void load_clut_now(std::uint64_t tex0, std::uint64_t texclut) {
+     const std::uint32_t nbands = count >> 4;
+     const std::uint32_t b0 = start >> 4;
+-    if (!g_live && !hwcache::g_on) {
++    // A dirty target can be newer than its backing store. Do not let a
++    // remembered palette bypass its write-back or a pending conflicting draw.
++    const bool hazard=g_tf6_palettes && (batch_conflict(crange,true,cplanes) || hw_slots_overlap(crange,cplanes));
++    if(hazard)clut_invalidate_range(crange,cplanes);
++    if (!hazard && !g_live && !hwcache::g_on) {
+         bool same_cur = true;
+         for (std::uint32_t k = 0; k < nbands; ++k) {
+@@ -9829,5 +10376,5 @@ void load_clut_now(std::uint64_t tex0, std::uint64_t texclut) {
+         }
+     }
+-    if (g_clut_loads + 2 >= kClutSlots) {
++    if (g_clut_loads + 2 >= kClutSlots || g_tf6_reserved+2>=kClutSlots) {
+         emit_all();
+         submit();
+@@ -9875,5 +10422,9 @@ void load_clut_now(std::uint64_t tex0, std::uint64_t texclut) {
+     g_clut_slot = next;
+     ++g_clut_loads;
+-    if (!g_live && !hwcache::g_on) g_clut_reuse[clut_state_hash()] = next;
++    if(g_tf6_palettes)++g_tf6_reserved;
++    if(!hazard && !g_live && !hwcache::g_on) {
++        if(g_tf6_palettes)g_tf6_sources.add(crange.lo,crange.hi);
++        g_clut_reuse[clut_state_hash()]=next;
++    }
+ }
+
+@@ -10210,4 +10761,10 @@ void vram_trace_batch(const char *what) {
+ void write_state(const std::vector<std::uint32_t> &vram, std::uint32_t scale, const std::vector<std::uint32_t> &clut) {
+     wait_idle();
++    g_clut_reuse.clear();
++    g_tf6_sources={};
++    g_tf6_reserved=0;
++    g_clut_alloc=g_clut_slot;
++    for(auto &band:g_clut_state)band={};
++    g_clut_hash=0;
+     ++g_picture_epoch;
+     if (stat::g_on) stat::state_loaded();
+@@ -10463,4 +11020,38 @@ bool attach_surface(const SurfaceTarget &target) {
      rd.fragment = &fragment;
      g_blit = wgpuDeviceCreateRenderPipeline(g_device, &rd);
 +#ifdef PS2_DEKO3D_RENDER
@@ -3129,12 +3474,14 @@ index 4426e0f..a94cd43 100644
 +#endif
      wgpuShaderModuleRelease(module);
      if (const std::string path = os::env("PS2_BLIT_CHECK"); !path.empty() && !g_blit_ref) {
-@@ -10514,6 +11023,12 @@ void detach_surface() {
+@@ -10514,6 +11105,14 @@ void detach_surface() {
      if (!g_surface) return;
      wait_idle();
-+    release(meter_group, wgpuBindGroupRelease);
-+    release(meter_image, wgpuBufferRelease);
-+    release(meter_params, wgpuBufferRelease);
++    for(Tf6Panel *p:{&fps_panel,&cue_panel}) {
++        release(p->group,wgpuBindGroupRelease);
++        release(p->image,wgpuBufferRelease);
++        release(p->params,wgpuBufferRelease);
++    }
      release(g_blit_group, wgpuBindGroupRelease);
      release(g_blit_params, wgpuBufferRelease);
 +    release(g_tf6_flat, wgpuRenderPipelineRelease);
@@ -3142,13 +3489,13 @@ index 4426e0f..a94cd43 100644
 +    release(g_tf6_crisp, wgpuRenderPipelineRelease);
      release(g_blit, wgpuRenderPipelineRelease);
      wgpuSurfaceUnconfigure(g_surface);
-@@ -10522,4 +11037,5 @@ void detach_surface() {
+@@ -10522,4 +11121,5 @@ void detach_surface() {
      wgpuDevicePoll(g_device, true, nullptr);  // the swap chain goes now: a window takes only one
  #endif
 +    g_tf6_previous.clear();
      g_have_previous = false;
      ++g_picture_epoch;
-@@ -10627,5 +11143,12 @@ struct FakeStatus {
+@@ -10627,5 +11227,12 @@ struct FakeStatus {
  // rectangle of the second read circuit that goes over it (all zero when there is none).
  // The display kernel's work: the picture comes from a card target when one holds it current, else from memory (after what the card holds newer there is written back).
 -void push_display(const DisplaySource &src, std::uint32_t scratch_at, std::uint32_t param) {
@@ -3162,34 +3509,34 @@ index 4426e0f..a94cd43 100644
 +    }
      if (g_live) {
          const DisplayOverlay &o = src.overlay;
-@@ -10686,5 +11209,5 @@ void set_scale(std::uint32_t new_scale) {
+@@ -10686,5 +11293,5 @@ void set_scale(std::uint32_t new_scale) {
      if (g_readback) wgpuBufferRelease(g_readback);
      g_vram = make_buffer(static_cast<std::uint64_t>(kMemorySize) * g_scale * g_scale, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
 -    g_scratch = make_buffer((static_cast<std::uint64_t>(g_copy_words) + 2ull * g_field_words) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc);
 +    g_scratch = make_buffer((static_cast<std::uint64_t>(g_copy_words) + 2ull * g_field_words) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
      g_readback = make_buffer(static_cast<std::uint64_t>(g_copy_words) * 4, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
 
-@@ -10708,4 +11231,5 @@ void set_scale(std::uint32_t new_scale) {
+@@ -10708,4 +11315,5 @@ void set_scale(std::uint32_t new_scale) {
      compile_pipelines();
 
 +    g_tf6_previous.clear();
      g_have_previous = false;
      g_blend_fields = false;  // no field at the new scale yet
-@@ -10716,5 +11240,5 @@ void set_scale(std::uint32_t new_scale) {
+@@ -10716,5 +11324,5 @@ void set_scale(std::uint32_t new_scale) {
          push_display(g_last_src, current, param);
          const float sw = static_cast<float>(g_surface_width), sh = static_cast<float>(g_surface_height);
 -        const float aspect = g_options.widescreen ? 16.0f / 9.0f : 4.0f / 3.0f;
 +        const float aspect = g_tf6_wide ? 16.0f / 9.0f : 4.0f / 3.0f;
          const float vw = std::min(sw, sh * aspect), vh = vw / aspect;
          const std::uint32_t blit[8] = {g_last_src.width * g_scale, g_last_src.height * g_scale, current, previous, blend_word(), static_cast<std::uint32_t>(vw), static_cast<std::uint32_t>(vh), ps2::video_options()};
-@@ -10761,5 +11285,5 @@ void picture_key(const DisplaySource &src, std::uint32_t (&key)[30]) {
+@@ -10761,5 +11369,5 @@ void picture_key(const DisplaySource &src, std::uint32_t (&key)[30]) {
      const std::uint32_t words[30] = {src.fbp, src.fbw, src.psm, src.dbx, src.dby, src.width, src.height, src.halved ? 1u : 0u, o.active ? 1u : 0u, o.fbp, o.fbw, o.psm, o.dbx, o.dby,
                                       static_cast<std::uint32_t>(o.x), static_cast<std::uint32_t>(o.y), o.width, o.height, g_surface_width, g_surface_height,
 -                                     g_options.widescreen ? 1u : 0u, ps2::video_options(), g_scale, g_overlay.on ? 1u : 0u, g_overlay.x, g_overlay.y, g_overlay.width, g_overlay.height, g_picture_epoch,
 +                                     g_tf6_wide ? 1u : 0u, ps2::video_options(), g_scale, g_overlay.on ? 1u : 0u, g_overlay.x, g_overlay.y, g_overlay.width, g_overlay.height, g_picture_epoch,
                                       static_cast<std::uint32_t>(ps2::deinterlace_mode())};
      std::memcpy(key, words, sizeof words);
-@@ -10770,9 +11294,10 @@ bool present(const DisplaySource &src) {
+@@ -10770,9 +11378,10 @@ bool present(const DisplaySource &src) {
      if (g_gsreplay_active.load()) return true;  // gsreplay2_run presents its own pictures (gsreplay_submit)
      g_last_src = src;
 +    g_tf6_wide = tf6::aspect::pages.wide(src.fbp,g_options.widescreen);
@@ -3201,7 +3548,7 @@ index 4426e0f..a94cd43 100644
 +    const int scanout = flush_all(true, true);
      if (log.on) log.lap(log.flush);
      static const std::string skip_asked = os::env("PS2_PRESENT_SKIP");
-@@ -10816,7 +11341,7 @@ bool present(const DisplaySource &src) {
+@@ -10816,7 +11425,7 @@ bool present(const DisplaySource &src) {
      g_blend_fields = src.halved && g_have_previous && g_last_width == src.width && g_last_height == src.height && !weave_off;
      const std::uint32_t param = display_params(src, current);
 -    push_display(src, current, param);
@@ -3211,21 +3558,21 @@ index 4426e0f..a94cd43 100644
 +    const float aspect = g_tf6_wide ? 16.0f / 9.0f : 4.0f / 3.0f;
      const float vw = std::min(sw, sh * aspect), vh = vw / aspect;
      const std::uint32_t blit[8] = {src.width * g_scale, src.height * g_scale, current, previous, blend_word(), static_cast<std::uint32_t>(vw), static_cast<std::uint32_t>(vh), ps2::video_options()};
-@@ -10864,5 +11389,5 @@ bool present(const DisplaySource &src) {
+@@ -10864,5 +11473,5 @@ bool present(const DisplaySource &src) {
          {
              wt::Scope s(wt::kPresent);
 -            wgpuSurfacePresent(g_surface);
 +            if (wgpuSurfacePresent(g_surface) == WGPUStatus_Success) tf6::meter::presented();
          }
  #endif
-@@ -11243,5 +11768,5 @@ bool present_again() {
+@@ -11243,5 +11852,5 @@ bool present_again() {
      // window's size, the picture look and the Deinterlace choice of now
      const float sw = static_cast<float>(g_surface_width), sh = static_cast<float>(g_surface_height);
 -    const float aspect = g_options.widescreen ? 16.0f / 9.0f : 4.0f / 3.0f;
 +    const float aspect = g_tf6_wide ? 16.0f / 9.0f : 4.0f / 3.0f;
      const float vw = std::min(sw, sh * aspect), vh = vw / aspect;
      const std::uint32_t tail[4] = {blend_word(), static_cast<std::uint32_t>(vw), static_cast<std::uint32_t>(vh), ps2::video_options()};
-@@ -11346,7 +11871,7 @@ bool display(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::ui
+@@ -11346,7 +11955,7 @@ bool display(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::ui
      g_last_src = src;
      apply_pending_scale();
 -    flush_all();
@@ -3235,13 +3582,13 @@ index 4426e0f..a94cd43 100644
 +    push_display(src, 0, param, scanout);
      submit();
      width = src.width * g_scale;
-@@ -11354,4 +11879,5 @@ bool display(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::ui
+@@ -11354,4 +11963,5 @@ bool display(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::ui
      rgba.resize(static_cast<std::size_t>(width) * height);
      read_back(g_scratch, rgba.size() * 4, rgba.data());
 +    if (scanout >= 0) for (auto &pixel : rgba) pixel |= 0xff000000u;
      return true;
  }
-@@ -11397,5 +11923,5 @@ void suspend() {
+@@ -11397,5 +12007,5 @@ void suspend() {
      // Every buffer goes, small ones too: wgpu puts them into shared blocks of 64 to 256 MB, and 16 bytes keep a whole block. It always keeps the
      // block that is emptied last, so the ones in the first and smallest block (the first that make_memory makes) go at the end.
 -    for (WGPUBuffer *b : {&g_params, &g_data, &g_scratch, &g_cache, &g_decoded, &g_query_resolve, &g_query_read, &g_vram, &g_tables, &g_clut, &g_readback}) release(*b, wgpuBufferRelease);
@@ -4259,7 +4606,7 @@ index 26159a5..9ff1e8a 100644
  }
 
 diff --git a/runtime/src/ipu/ipu.cpp b/runtime/src/ipu/ipu.cpp
-index adb896a..b2c47eb 100644
+index adb896a..81d352c 100644
 --- a/runtime/src/ipu/ipu.cpp
 +++ b/runtime/src/ipu/ipu.cpp
 @@ -13,4 +13,6 @@
@@ -4277,17 +4624,16 @@ index adb896a..b2c47eb 100644
 +#endif
  std::uint64_t g_commands[16], g_stalls = 0, g_out_qwords = 0;
  // The last quadword of a fromIPU transfer waits for kOutEvent (hold_output_end). Not in the save state: it is set exactly while that
-@@ -567,4 +572,9 @@ void convert(const std::uint8_t *raw, bool rgb16) {
+@@ -567,4 +572,8 @@ void convert(const std::uint8_t *raw, bool rgb16) {
      const std::size_t at = g_out.size();
      g_out.resize(at + (rgb16 ? 512 : 1024));
 +    if (g_csc_active && tf6::film::stream.blocks) {
 +        auto &film = tf6::film::stream;
 +        if (film.copy(raw, g_out.data() + at, g_count, rgb16)) return;
-+        if (film.red) raw = film.panel(raw, g_count);
 +    }
  #if defined(__AVX2__)
      if (rgb16) convert_block_avx2<true>(raw, g_out.data() + at);
-@@ -779,5 +789,23 @@ bool run_command() {
+@@ -779,5 +788,23 @@ bool run_command() {
          dump_bits_to((g_bit + 7) / 8);
          g_csc_active = true;
 +        static const bool spans = !std::getenv("TF6_REFERENCE") && !std::getenv("TF6_IPU_SCALAR");
@@ -4311,7 +4657,7 @@ index adb896a..b2c47eb 100644
 +            }
              std::uint8_t raw[384];
              const bool ok = atomic([&] {
-@@ -960,4 +988,8 @@ void write32(std::uint32_t a, std::uint32_t v) {
+@@ -960,4 +987,8 @@ void write32(std::uint32_t a, std::uint32_t v) {
          g_first = true;
          g_count = v & 0x7FFu;
 +        if (g_last == kCsc) {
@@ -4320,7 +4666,7 @@ index adb896a..b2c47eb 100644
 +        }
          // On real hardware IDEC takes hundreds of cycles to produce its first macroblock. Holding fromIPU briefly when it is
          // already running avoids draining decoded output synchronously inside the IPU_CMD write before the program finishes
-@@ -1033,4 +1065,7 @@ std::uint64_t decode_commands() {
+@@ -1033,4 +1064,7 @@ std::uint64_t decode_commands() {
 
  void stats() {
 +#ifndef __SWITCH__

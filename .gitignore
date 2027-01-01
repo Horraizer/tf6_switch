@@ -12,6 +12,8 @@
 !/scripts/*.sh
 !/scripts/*.hpp
 !/scripts/en_hook.inc
+!/scripts/locale88_test.cpp
+!/scripts/ru88.json
 !/scripts/gs79_test.cpp
 !/scripts/cpu80_test.cpp
 !/scripts/controller87_test.cpp

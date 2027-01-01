@@ -88,7 +88,7 @@ def main():
     p.add_argument('--iso',type=Path,required=True)
     p.add_argument('--output',type=Path,required=True)
     p.add_argument('--backend',choices=['nvk','dk3d'],default='dk3d')
-    p.add_argument('--profile',choices=sorted(f.stem for f in (ROOT/'profiles').glob('*.ini')),default='play87')
+    p.add_argument('--profile',choices=sorted(f.stem for f in (ROOT/'profiles').glob('*.ini')),default='play88')
     p.add_argument('--distro',default=os.environ.get('TF6_DISTRO','Ubuntu'))
     p.add_argument('--jobs',type=int,default=8)
     p.add_argument('--reuse',action='store_true',help='Use validated generated/tf6 from the current fork')

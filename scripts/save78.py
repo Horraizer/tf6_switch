@@ -3,6 +3,10 @@ from pathlib import Path
 
 header=Path(__file__).with_name('tf6_save.hpp')
 def inject(name,data):
+    if name=='unit_0019.cpp':
+        anchor=b'L_00165F1C:\n    set32(c.r[5], ld32((c.r[18].w[0])));'
+        if data.count(anchor)!=1:raise ValueError('Unknown ADX start')
+        return b'#include "ps2/tf6_caption.hpp"\n'+data.replace(anchor,anchor+b'\n    tf6::caption::play(ps2::g_ram,c.r[5].w[0]);')
     if name not in ('unit_0014.cpp','unit_0030.cpp','unit_0038.cpp','unit_003A.cpp'):return data
     s=data.decode('ascii')
     if name!='unit_0038.cpp':
@@ -21,8 +25,18 @@ def inject(name,data):
     }
 """
     elif name=='unit_0030.cpp':
+        s='#include "ps2/tf6_locale.hpp"\n'+s
+        # The left cursor uses the first row's origin, unlike the text and
+        # value arrows, which read each row. Follow the localized pitch.
+        cursor='    set32(c.r[4], c.r[4].w[0] << 4);'
+        if s.count(cursor)!=1:raise ValueError('Unexpected menu cursor')
+        s=s.replace(cursor,'''    if ((c.r[7].w[0]==0x2604e0u || c.r[7].w[0]==0x2609f0u) &&
+        tf6::locale::installed && tf6::locale::russian()) {
+        set32(c.r[4],c.r[4].w[0]*22u);
+    } else set32(c.r[4], c.r[4].w[0] << 4);''')
         a='L_001C2358:\n'
-        b=a+'''    if (tf6_native_save() && ld8(0x32b4a4)==3)
+        b=a+'''    if(ld8(0x32b4a4)==3) tf6::locale::menu(ps2::g_ram,ld8(0x9ce2c9),c.r[17].w[0]&255u);
+    if (tf6_native_save() && ld8(0x32b4a4)==3)
         tf6::save::menu(c,ld8(0x9ce2c9),c.r[17].w[0]&255u);
 '''
     elif name=='unit_0038.cpp':

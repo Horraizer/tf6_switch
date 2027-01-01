@@ -44,7 +44,7 @@ def audit(out):
             require(path[:-4]+'.o' in (out/'cross.log').read_text(errors='replace'),'Missing object '+name)
         import save78
         require(source.read('generated/tf6/tf6_save.hpp')==save78.header.read_bytes(),'Save header')
-        for part in ('unit_0014.cpp','unit_0030.cpp','unit_0038.cpp','unit_003A.cpp'):
+        for part in ('unit_0019.cpp','unit_0014.cpp','unit_0030.cpp','unit_0038.cpp','unit_003A.cpp'):
             path='generated/tf6/'+part
             require(source.read(path)==save78.inject(part,(FORK/path).read_bytes()),'Save edits '+part)
             require(path[:-4]+'.o' in (out/'cross.log').read_text(errors='replace'),'Save object '+part)
@@ -58,10 +58,13 @@ def audit(out):
         unit=source.read('generated/tf6/unit_0035.cpp')
         require(b'goto L_001D7D00;' in unit and b'L_001D7D00:' in unit and
                 unit==(FORK/'generated/tf6/unit_0035.cpp').read_bytes(),'Missing stage 5 callback')
+        atlas=source.read('generated/tf6/tf6_en.hpp')
+        require(b'_BOSS_E' not in atlas and b'GAME_BOSS_B' not in atlas,'Unexpected emblem override')
     require('generated/tf6/unit_0035.o' in (out/'cross.log').read_text(errors='replace'),'Missing stage 5 compile')
     pinned=git('rev-parse','HEAD')
     require(data['fork']==pinned,'Wrong revision')
-    expected='play87'
+    expected='play88'
+    require(launch('play88')==launch('play87')+'TF6_PALETTES=1\n','R90 defaults')
     require(launch('play87')==launch('fx86').replace('TF6_FPS=1','TF6_FPS=0'),'R87 defaults')
     require(launch('fx86')==launch('fx85')+'TF6_PARTICLES=1\nTF6_EFFECT_SHADER=1\n','R86 flags')
     require(launch('fx85')==launch('quick79')+'TF6_FX=1\n','Unexpected FX base')
@@ -73,6 +76,7 @@ def audit(out):
     require((pkg/'launch.txt').read_bytes()==launch(data['profile']).encode('ascii'),'Launch mismatch')
     checked(pkg/'disc'/BOOT,ELF)
     head=(pkg/(TITLE+'.nro')).read_bytes()
+    require(all(x in head for x in (b'TF6_PALETTES',b'tf6-language.txt',b'[tf6-cue]',b'[tf6] Russian film',b'BOOT_FONT_01',b'STAGE06_START_F6',b'TITLE_MENU_2')),'R90 locale/cues/palette path')
     require(all(v in head for v in (b'TF6_PARTICLES\0',b'TF6_EFFECT_SHADER\0',b'[tf6] particle cache=',b'hw_fs_dec_opaque')), 'Missing effects')
     require(b'TF6_FX\0' in head and b'[tf6-fx] direct 32x32' in head,'Missing direct FX path')
     start=struct.unpack_from('<I',head,24)[0]
@@ -80,7 +84,7 @@ def audit(out):
     nacp=start+struct.unpack_from('<Q',head,start+24)[0]
     require(head[nacp:].startswith(b'Thunder Force VI NX\0'),'NACP')
     require(b'[tf6] backend=' in head and (b'dk3d\0' in head)==(backend=='dk3d'),'Bad backend label')
-    require(all(k in head for k in [b'BOOT_BUTTON',b'BOOT_MC',b'REPORT_REPORT15',b'MENU_SELECT_PARTS0',b'BOSS6_BOSS_E6']), 'Missing English textures')
+    require(all(k in head for k in [b'BOOT_BUTTON',b'BOOT_MC',b'REPORT_REPORT15',b'MENU_SELECT_PARTS0',b'BOSS6_BOSS_C6']), 'Missing English textures')
     cache=(out/'CMakeCache.txt').read_text()
     require('PS2_SWITCH_GPU_BACKEND:STRING='+backend in cache,'Wrong backend')
     log=(out/'cross.log').read_text()
@@ -95,8 +99,8 @@ def audit(out):
         require(sym in syms,'Missing rumble symbol '+sym)
     for marker in (b'TF6_SAVE',b'TF6_QUICK',b'thunder-force-vi.sav',b'[tf6-save] skipped',b'[tf6-save] autosaved',b'SAVE ERROR'):
         require(marker in head,'Missing save code '+str(marker))
-    require(b'[tf6] R8.7 FPS=' in head and b'tf6-present.csv' in head and b'.tf6-prev' in head,'Missing R7 changes')
-    require(head[nacp+0x3060:nacp+0x3070].rstrip(b'\0')==b'0.8.7','Wrong version')
+    require(b'[tf6] R9.0 FPS=' in head and b'tf6-present.csv' in head and b'.tf6-prev' in head,'Missing R7 changes')
+    require(head[nacp+0x3060:nacp+0x3070].rstrip(b'\0')==b'0.9.0','Wrong version')
     require(all(k in head for k in [b'BEND.SFD',b'NEND.SFD',b'STAFF.SFD',b'GEND03.SFD',
         b'TF6_ORIGINAL_FMV',b'I bear the name of Orn Faust.',b'[tf6] English film']),'No English film patch')
     if backend=='dk3d':
@@ -144,7 +148,7 @@ def audit(out):
 if __name__=='__main__':
     if len(sys.argv)>1:
         for name in sys.argv[1:]:
-            require(name in ('r87-nvk','r87-deko'),'Unexpected build name')
+            require(name in ('r90-nvk','r90-deko'),'Unexpected build name')
             audit(ART/name)
     else:
-        audit(ART/'r87-deko')
+        audit(ART/'r90-deko')

@@ -1,9 +1,13 @@
-# Build on Windows
+# Build R90 on Windows
 
 Use a local Windows x64 PC with AVX2 and Vulkan support. The tested path
 uses Git for Windows, Git Bash, Python 3.12, CMake, Ninja, LLVM MinGW,
 WSL2 and Docker in WSL. Use a short, space-free ASCII path on a drive
 visible under /mnt in WSL. Keep the ISO outside the source directory.
+
+Use a fresh checkout for R90. The runtime patch and the generated
+language pages changed since R87. A previous SD installation can be
+updated separately after the build. See [R90 changes](R90.md).
 
 ## Inputs
 
@@ -15,22 +19,32 @@ disc and boot program before translating them. Supply your own files.
 | ISO, 1902477312 bytes | `111fc8e7a472aa15305c7cb47b5da780bead2ea031de21ed05bc200984fa9568` |
 | SLPM_550.96 | `6158fca347910b7947470af3757fe338825908bbd3e1a302477fda7e4a513144` |
 
-Install Git in its default location. Configure a local Git author identity
-for the runtime patch commit. Ensure `python`, `py -3.12`, `cmake` and
-`ninja` are on PATH. The text generator uses the locally installed Arial
+Install Git in its default location. The adapter makes one local commit
+inside the upstream checkout. If Git has no default author, run
+`git -C upstream/switch config user.name "Local Builder"` and
+`git -C upstream/switch config user.email "builder@example.invalid"`
+after cloning the runtime and before running the adapter.
+
+Ensure `python`, `py -3.12`, `cmake` and `ninja` are on PATH.
+The text generator uses the locally installed Arial
 Narrow Bold font at `C:/Windows/Fonts/ARIALNB.TTF`.
 
 ## Prepare the source
+
+The following commands assume a working Docker daemon inside your WSL2
+distribution. The Docker client in WSL must be able to bind mount your
+Windows drive. Git Bash runs only the native setup and translation steps.
 
 Run the commands below in PowerShell. Adjust the ISO location and set
 TF6_DISTRO to the name shown by `wsl --list --quiet`. Keep these variables
 in the same shell for all steps. Stop if any command reports an error.
 
 ```powershell
-git clone -c core.autocrlf=false --branch v0.8.7 https://github.com/Horraizer/tf6_switch.git
+git clone -c core.autocrlf=false --branch v0.9.0 https://github.com/Horraizer/tf6_switch.git
 Set-Location tf6_switch
 $env:TF6_DISTRO = 'Ubuntu'
 $iso = 'C:/Games/TF6.iso'
+wsl -d $env:TF6_DISTRO --exec docker version
 py -3.12 -m pip install Pillow==12.3.0
 New-Item -ItemType Directory -Force artifacts
 git clone -c core.autocrlf=false https://github.com/DevCrashDay/ps22switch.git upstream/switch
@@ -61,23 +75,33 @@ wsl -d $env:TF6_DISTRO --exec docker pull devkitpro/devkita64@sha256:1fc388c3a0d
 
 ## First build
 
-The first step explores the supplied disc locally and generates code.
-The original upstream setup fetches its native dependencies. The next
-steps generate the VU and English patches and configure Windows Vulkan.
-The build wrapper runs the offline IOP training pass if its validated
-output is missing, then cross-compiles in a network-disabled container.
+The translator checks your ISO, extracts the boot program and explores
+the game locally to generate the EE code. Upstream setup downloads the
+native dependencies. The next steps build the VU programs, generate
+both language packs and configure the Windows Vulkan runner. Keep the
+Windows session active during the automated IOP training run.
+
+The wrapper refreshes VU and language data, checks the IOP profile and
+runs training if it is missing. It then builds the Switch executable in
+a container with networking disabled. Use `play88` for R90. The number
+identifies the launch settings introduced in R88.
 
 ```powershell
 py -3.12 -B scripts/translate.py $iso
 py -3.12 -B scripts/r4.py
 py -3.12 -B scripts/prepare_host.py
-.\build.cmd --reuse --iso $iso --backend dk3d --profile play87 --jobs 8 --output artifacts/r87-deko
+.\build.cmd --reuse --iso $iso --backend dk3d --profile play88 --jobs 8 --output artifacts/r90-deko
 py -3.12 -B scripts/check.py
 py -3.12 -B scripts/update.py deko
 ```
 
-Here `--reuse` refers to the game units produced by translate.py above.
-The first translation and IOP training are local, automated runs.
+The `--reuse` option uses the game units just produced by
+`translate.py`. Never point it at another release's generated files.
+`scripts/check.py` checks the local inputs, profiles and log parser.
+`scripts/update.py deko` audits the linked executable, checks the
+package hashes and creates the small SD update. A successful run ends
+with `Verified update TF6-r90-deko3d-update.zip` and its SHA-256.
+
 The translation step also prepares SDL2 in `upstream/switch/third_party/sdl2`.
 If CMake reports missing SDL2 development files, run
 `bash scripts/setup.sh --native-only` from inside `upstream/switch`
@@ -98,7 +122,7 @@ folder aside before reusing those names. Check `cross.log` and
 
 ## SD layout
 
-Copy everything inside `artifacts/r87-deko/package/` to the SD root.
+Copy everything inside `artifacts/r90-deko/package/` to the SD root.
 
 ```text
 switch/ps22switch/thunder-force-vi/
@@ -108,33 +132,40 @@ switch/ps22switch/thunder-force-vi/
     disc/SLPM_550.96
 ```
 
-The small update in `artifacts/update-r87/` contains only the NRO and
+The small update in `artifacts/update-r90/` contains only the NRO and
 launch file. It requires an existing installation. Keep all generated
 game files, builds, training data and source.zip private. The update is
-`artifacts/update-r87/TF6-r87-deko3d-update.zip`. It changes both files,
-including the setting that hides the FPS meter at startup.
+`artifacts/update-r90/TF6-r90-deko3d-update.zip`. Close the game and
+back up the game folder. Extract the ZIP at the SD root, allowing both
+files to be replaced. Keep `disc.iso`, the `disc` folder, any saves and
+`tf6-language.txt`. See [language selection](../README.md#english-and-russian).
+
+Launch from hbmenu in Application Mode. On a fresh installation, check
+that English is selected, the FPS meter is hidden and both stick clicks
+together toggle it. Switch to Russian, restart and check the menu again.
 
 ## Profiles
 
 After running update.py, choose one file under
-`artifacts/update-r87/profiles/<name>/launch.txt`, copy it next to the
+`artifacts/update-r90/profiles/<name>/launch.txt`, copy it next to the
 NRO and restart. Use one profile at a time.
 
 | Name | Behavior |
 | --- | --- |
-| play87 | Normal gameplay, edge smoothing, optimized effects, native saves and hidden FPS meter |
+| play88 | R90 default with palette reuse, smoothing, optimized effects, native saves and hidden FPS meter |
+| play87 | Same settings without palette reuse |
 | particles86 | Particle cache with the general shader |
 | fx85 | Direct particle reads without the R86 optimizations |
 | quick79 | Earlier renderer settings without the R85 FX path |
 | intro79 | Play the opening sequence with earlier renderer settings |
-| measure87 | Gameplay optimizations plus CPU, IOP, VU and GPU diagnostics |
+| measure90 | Gameplay optimizations plus CPU, IOP, VU and GPU diagnostics |
 | gpu79 | Per-dispatch GPU timing on the earlier renderer |
 | resident | Legacy virtual memory card for compatibility |
 
-Use **play87** to restore normal settings. Diagnostic and older profiles
+Use **play88** to restore normal settings. Diagnostic and older profiles
 can start with the FPS display visible. Click both sticks together to
 toggle it. The profile controls only the launch settings. All profiles
-use the same R87 executable.
+use the same R90 executable.
 
 Legacy and direct saves are independent after the first import.
 For a bug report, include the build version, profile, docked or handheld

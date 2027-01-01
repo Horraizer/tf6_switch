@@ -22,10 +22,23 @@ recorded set of compiled functions. The runtime continues to handle the
 PS2 execution model, graphics, audio and device services. Direct saves
 reuse the game's original packing and validation routines.
 
+## R90 localization and renderer
+
+See [R90 changes](R90.md) for coverage and the restart requirement.
+`scripts/ru88.json` contains localized strings. `scripts/ru88.py` maps
+them to menu slots and `scripts/font89.py` draws the glyphs. The generator
+in `scripts/r4.py` reads the local disc and builds the texture patches.
+`scripts/save78.py` installs the language selection hooks in the local
+source archive. The preference and the game save are independent.
+
+The runtime patch includes the film text, cue detection and deko3d
+palette changes. For a controlled GPU comparison, use `play88` and
+`play87` on the same R90 executable and the same scene.
+
 ## R87 sources and local generation
 
 - `scripts/vu_order.py` verifies and orders locally compiled VU1 functions
-  so that file enumeration order cannot change the R87 code layout.
+  so that file enumeration order cannot change the code layout.
 - `scripts/buttons87.py` supplies the Switch button glyphs.
 - `scripts/iop82.py` and `scripts/tf6_iop.hpp` handle PCM fast paths.
 - `scripts/runtime.patch` includes the graphics changes, scheduler, FPS
@@ -65,9 +78,33 @@ After applying the runtime patch, run the disc-free smoke test.
 py -3.12 -B scripts/smoke.py
 ```
 
-After the first build with the local IOP profile, run the host tests in a fresh
-output directory. It checks the mapping at different texture widths,
-transfer guards and per-block identity state against the general path.
+With LLVM MinGW on PATH, run the caption and language tests in a
+fresh directory. The first invocation uses the default preference.
+The following runs select Russian, then English. The test checks
+the glyphs, line widths and the set of recognized gameplay cues.
+
+```powershell
+clang++ -std=c++20 -Iupstream/switch/runtime/include scripts/locale88_test.cpp -o artifacts/locale90.exe
+if ($LASTEXITCODE) { throw 'Locale test compilation failed' }
+New-Item -ItemType Directory -Path artifacts/locale90 -ErrorAction Stop
+Push-Location artifacts/locale90
+try {
+    ../locale90.exe en
+    if ($LASTEXITCODE) { throw 'Default language failed' }
+    foreach ($lang in @('ru', 'en')) {
+        Set-Content -Path tf6-language.txt -Value $lang -Encoding ascii
+        ../locale90.exe $lang
+        if ($LASTEXITCODE) { throw 'Language test failed' }
+    }
+} finally {
+    Pop-Location
+}
+```
+
+After the first build with the local IOP profile, run the other host
+tests in fresh output directories. The first one checks mapping at
+different texture widths, transfer guards and per-block identity state
+against the general path.
 
 ```powershell
 ninja -C upstream/switch/build/tf6-vk ps2runtime
@@ -98,7 +135,7 @@ excluded. The Windows test uses SPIR-V. The Switch build embeds DKSH.
 
 ## Console profiling
 
-Use the measure87 profile for diagnostics. Copy ps2run.log before the
+Use the measure90 profile for diagnostics. Copy ps2run.log before the
 next run and inspect it locally.
 
 ```powershell
@@ -109,5 +146,5 @@ The page counters distinguish bytes converted during cache insertion
 from bytes uploaded to VRAM. Queue submission time is not frame time.
 Mixed passes use a separate label because multiple shaders can run
 within one measured pass. Diagnostic profiles themselves add CPU and
-GPU work. Compare perceived performance using play87 and fx85 under
+GPU work. Compare perceived performance using play88 and play87 under
 the same clock settings.

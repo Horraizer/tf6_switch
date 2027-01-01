@@ -5,9 +5,11 @@ inline void apply(unsigned dest, unsigned bytes) {
     if (dest >= ps2::kRamSize || bytes < 64 || bytes > ps2::kRamSize - dest) return;
     auto *raw = ps2::g_ram + dest;
     if (std::memcmp(raw, "TIM2", 4)) return;
+    tf6::locale::init();
+    const bool ru=tf6::locale::russian();
     unsigned hash = 0;
     for (const Page &p : pages) {
-        if (p.size != bytes) continue;
+        if (p.size != bytes || (p.language<2 && p.language!=unsigned(ru))) continue;
         if (!hash) {
             hash = 2166136261u;
             for (unsigned i = 0; i < bytes; ++i) hash = (hash ^ raw[i]) * 16777619u;

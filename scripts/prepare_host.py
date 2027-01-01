@@ -4,7 +4,7 @@ import os,subprocess,sys,zipfile
 
 def configure():
     require(os.name=='nt' and ROOT.as_posix().isascii() and ' ' not in str(ROOT),'Use an ASCII Windows path without spaces')
-    require(git('rev-parse','HEAD^{tree}')=='26e546c2a4551cd911f1b1f844378fe41ed582fa','Apply the adapter first')
+    require(git('rev-parse','HEAD^{tree}')=='81e9319adb302731d57ccb3b6ac7b5110c6b281d','Apply the adapter first')
     sdk=ART/'nvk.zip'
     checked(sdk,SDK)
     inc=ART/'portlibs/switch/include'
