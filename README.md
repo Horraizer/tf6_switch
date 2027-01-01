@@ -1,6 +1,6 @@
 # Thunder Force VI for Nintendo Switch
 
-[Build guide](docs/BUILD.md) | [How it works](docs/DEVELOPMENT.md) | [R79 notes](docs/R79.md)
+[Build guide](docs/BUILD.md) | [How it works](docs/DEVELOPMENT.md) | [R80 notes](docs/R80.md)
 
 An experimental homebrew port of the Japanese PS2 release of **Thunder Force VI**.
 The build translates the game locally into C++ and runs the Switch renderer
@@ -12,7 +12,11 @@ This is an independent project, unaffiliated with Sega or Nintendo.
 
 ## Current build
 
-| Feature | Default in 0.7.9 |
+R80 reduces CPU work in matrix transforms, short memory transfers and
+IOP code tracking. The [release notes](docs/R80.md) describe the
+fallback paths and host test coverage.
+
+| Feature | Default in 0.8.0 |
 | --- | --- |
 | Renderer | deko3d, edge smoothing, automatic aspect correction |
 | Performance | System clock settings, no frame skipping, FPS graph |
@@ -20,7 +24,7 @@ This is an independent project, unaffiliated with Sega or Nintendo.
 | Saves | Direct .sav files with one-time memory card import |
 | Language | English replacements for selected menus, reports and film text |
 
-60 FPS at stock clocks is the target. R79 has passed host comparisons and
+60 FPS at stock clocks is the target. R80 has passed host comparisons and
 Switch build checks. Real console frame times still need verification.
 See [the test scope](docs/DEVELOPMENT.md#test-scope) for details.
 

@@ -867,7 +867,7 @@ index 0000000..e07cafc
 +} // namespace tf6::film
 diff --git a/runtime/include/ps2/tf6_meter.hpp b/runtime/include/ps2/tf6_meter.hpp
 new file mode 100644
-index 0000000..5832ac4
+index 0000000..cb62ed7
 --- /dev/null
 +++ b/runtime/include/ps2/tf6_meter.hpp
 @@ -0,0 +1,148 @@
@@ -957,7 +957,7 @@ index 0000000..5832ac4
 +    reset(v && *v == '1');
 +#endif
 +    trace = std::getenv("TF6_TRACE") != nullptr;
-+    std::fprintf(stderr, "[tf6] R7.9 FPS=%d, L3+R3 toggle, completed presents, 90 intervals\n", int(on.load()));
++    std::fprintf(stderr, "[tf6] R8.0 FPS=%d, L3+R3 toggle, completed presents, 90 intervals\n", int(on.load()));
 +}
 +inline void chord(bool both) {
 +    static bool held = false;

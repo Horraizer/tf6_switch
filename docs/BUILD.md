@@ -71,7 +71,7 @@ output is missing, then cross-compiles in a network-disabled container.
 py -3.12 -B scripts/translate.py $iso
 py -3.12 -B scripts/r4.py
 py -3.12 -B scripts/prepare_host.py
-.\build.cmd --reuse --iso $iso --backend dk3d --profile quick79 --jobs 8 --output artifacts/r79-final-deko
+.\build.cmd --reuse --iso $iso --backend dk3d --profile quick79 --jobs 8 --output artifacts/r80-final-deko
 py -3.12 -B scripts/check.py
 py -3.12 -B scripts/update.py deko
 ```
@@ -81,6 +81,12 @@ The first translation and IOP training are local, automated runs. An IOP
 hash mismatch stops the build. Check the image revision, pinned tools and
 training log. Do not disable the hash check.
 
+R80 also checks the seven input units used by the CPU adapter. If one
+differs, check the translation revision and start from unmodified local
+output. The build adds the CPU changes only to the private source ZIP.
+For an existing R79 checkout use a separate clean upstream clone at
+the pinned commit. Keep the older installation for comparisons.
+
 Every build needs a new output directory. The audit and update scripts
 expect the exact output directory above. Move a previous build and update
 folder aside before reusing those names. Check `cross.log` and
@@ -88,7 +94,7 @@ folder aside before reusing those names. Check `cross.log` and
 
 ## SD layout
 
-Copy everything inside `artifacts/r79-final-deko/package/` to the SD root.
+Copy everything inside `artifacts/r80-final-deko/package/` to the SD root.
 
 ```text
 switch/ps22switch/thunder-force-vi/
@@ -98,20 +104,20 @@ switch/ps22switch/thunder-force-vi/
     disc/SLPM_550.96
 ```
 
-The small update in `artifacts/update-r79/` contains only the NRO and
+The small update in `artifacts/update-r80/` contains only the NRO and
 launch file. It requires an existing installation. Keep all generated
 game files, builds, training data and source.zip private.
 
 ## Profiles
 
 After running update.py, choose one file under
-`artifacts/update-r79/profiles/<name>/launch.txt`, copy it next to the
+`artifacts/update-r80/profiles/<name>/launch.txt`, copy it next to the
 NRO and restart. Use one profile at a time.
 
 | Name | Behavior |
 | --- | --- |
 | quick79 | Normal play with AA, both R79 optimizations and direct saves |
-| quick | R78 comparison on the same executable, still with AA |
+| quick | Disable page reuse and identity tracking, keep AA and R80 CPU changes |
 | intro79 | Play the opening sequence |
 | light79 | Thread waits |
 | measure79 | CPU, VU and GPU profiling |

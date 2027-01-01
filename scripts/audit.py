@@ -1,6 +1,6 @@
 """Inspect packaged files, generated entry points and linked modules."""
 from build import *
-import re
+import re, cpu80
 
 def shaders():
     d=FORK/'runtime/src/gs/gpu'
@@ -30,6 +30,11 @@ def audit(out):
     data=json.loads((out/'manifest.json').read_text())
     backend=data['backend']
     with zipfile.ZipFile(out/'source.zip') as source:
+        require(source.read('generated/tf6/tf6_cpu.hpp')==cpu80.header.read_bytes(),'CPU header')
+        for name in sorted(cpu80.targets):
+            path='generated/tf6/'+name
+            require(source.read(path)==cpu80.inject(name,(FORK/path).read_bytes()),'CPU edits '+name)
+            require(path[:-4]+'.o' in (out/'cross.log').read_text(errors='replace'),'Missing object '+name)
         camera=source.read('generated/tf6/unit_000C.cpp')
         require(camera.startswith(b'#include "ps2/tf6_aspect.hpp"\n#include "ps2/system.hpp"\n') and
                 camera.count(b'tf6::aspect::project(ps2::g_options.widescreen)')==1 and
@@ -65,8 +70,8 @@ def audit(out):
     syms=subprocess.check_output(cmd).decode(errors='replace')
     for marker in (b'TF6_SAVE',b'TF6_QUICK',b'thunder-force-vi.sav',b'[tf6-save] skipped',b'SAVE ERROR'):
         require(marker in head,'Missing save code '+str(marker))
-    require(b'[tf6] R7.9 FPS=' in head and b'tf6-present.csv' in head and b'.tf6-prev' in head,'Missing R7 changes')
-    require(head[nacp+0x3060:nacp+0x3070].rstrip(b'\0')==b'0.7.9','Wrong version')
+    require(b'[tf6] R8.0 FPS=' in head and b'tf6-present.csv' in head and b'.tf6-prev' in head,'Missing R7 changes')
+    require(head[nacp+0x3060:nacp+0x3070].rstrip(b'\0')==b'0.8.0','Wrong version')
     require(all(k in head for k in [b'BEND.SFD',b'NEND.SFD',b'STAFF.SFD',b'GEND03.SFD',
         b'TF6_ORIGINAL_FMV',b'I bear the name of Orn Faust.',b'[tf6] English film']),'No English film patch')
     if backend=='dk3d':
@@ -114,9 +119,9 @@ def audit(out):
 if __name__=='__main__':
     if len(sys.argv)>1:
         for name in sys.argv[1:]:
-            require(name in ('r79-final-nvk','r79-final-deko'),'Unexpected build name')
+            require(name in ('r80-final-nvk','r80-final-deko'),'Unexpected build name')
             audit(ART/name)
     else:
-        generated=audit(ART/'r79-final-deko')
-        if (ART/'r79-final-nvk/manifest.json').exists():
-            require(audit(ART/'r79-final-nvk')==generated,'Different AOT inputs')
+        generated=audit(ART/'r80-final-deko')
+        if (ART/'r80-final-nvk/manifest.json').exists():
+            require(audit(ART/'r80-final-nvk')==generated,'Different AOT inputs')

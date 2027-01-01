@@ -4,7 +4,7 @@ from audit import shaders
 from log5 import analyze
 import ast,re
 
-tree='741b554af98d2638895ae96965a74cf8a949db13'
+tree='6a0cc14ca3c555de8a2f2ce70580b27d604a8932'
 require(git('rev-parse','HEAD^{tree}')==tree,'Run scripts/adapt.py at the pinned parent first')
 require(not git('status','--porcelain','-uno'),'Unexpected changes in runtime')
 for p in (ROOT/'scripts').iterdir():

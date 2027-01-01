@@ -22,6 +22,15 @@ recorded set of compiled functions. The runtime continues to handle the
 PS2 execution model, graphics, audio and device services. Direct saves
 reuse the game's original packing and validation routines.
 
+## R80 CPU changes
+
+The adapter checks the translation before replacing known instruction
+sequences in the private build copy. The original code remains available
+for transfer edge cases, interrupt boundaries and exceptional vector
+inputs. See [R80](R80.md) for the comparison scope. The quick profile
+only changes renderer settings relative to quick79. Both run the same
+CPU optimizations.
+
 ## R79 rendering changes
 
 The texture cache retains the original bytes on the CPU for exact hit
@@ -52,7 +61,12 @@ transfer guards and per-block identity state against the general path.
 ```powershell
 ninja -C upstream/switch/build/tf6-vk ps2runtime
 py -3.12 -B scripts/verify79.py r79-host
+py -3.12 -B scripts/verify80.py r80-host
 ```
+
+The second test compares copy and vector state with the runtime,
+including register updates, fallback behavior and preemption guards.
+Use a new output name for each run.
 
 The 0.7.9 development check also compared three short private Windows
 Vulkan checkpoints with the new shader enabled and disabled. All 300

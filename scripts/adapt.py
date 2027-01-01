@@ -11,6 +11,6 @@ if __name__=='__main__':
     patch=ROOT/'scripts/runtime.patch'
     git('apply','--check','--index',patch)
     git('apply','--index',patch)
-    require(git('write-tree')=='741b554af98d2638895ae96965a74cf8a949db13','Tree mismatch')
+    require(git('write-tree')=='6a0cc14ca3c555de8a2f2ce70580b27d604a8932','Tree mismatch')
     git('commit','-m','Adapt Switch runtime for TF6')
     print(git('rev-parse','HEAD'))

@@ -2,7 +2,7 @@
 from build import *
 from audit import audit
 
-DEST=ART/'update-r79'
+DEST=ART/'update-r80'
 REL=Path('switch/ps22switch')/TITLE
 FILES=(TITLE+'.nro','launch.txt')
 
@@ -15,13 +15,13 @@ def verify_update(archive,source):
     return digest(archive)
 
 def make(kind):
-    out=ART/('r79-final-'+kind)
+    out=ART/('r80-final-'+kind)
     meta=json.loads((out/'manifest.json').read_text())
     require(meta['backend']==('dk3d' if kind=='deko' else 'nvk'),'Wrong GPU')
     audit(out)
     pkg=out/'package'/REL
     DEST.mkdir(exist_ok=True)
-    archive=DEST/('TF6-r79-'+('deko3d' if kind=='deko' else 'nvk')+'-update.zip')
+    archive=DEST/('TF6-r80-'+('deko3d' if kind=='deko' else 'nvk')+'-update.zip')
     if not archive.exists():
         with zipfile.ZipFile(archive,'x',zipfile.ZIP_DEFLATED,compresslevel=3) as z:
             for name in FILES:

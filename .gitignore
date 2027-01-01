@@ -13,6 +13,7 @@
 !/scripts/*.hpp
 !/scripts/en_hook.inc
 !/scripts/gs79_test.cpp
+!/scripts/cpu80_test.cpp
 !/scripts/runtime.patch
 !/scripts/reports.txt
 !/scripts/easy.txt
