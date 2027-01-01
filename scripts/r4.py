@@ -24,6 +24,9 @@ def vector():
     subprocess.run([FORK/'build/tools/vurecomp.exe',GAME/'vu1',gen,'--vu0-dir',GAME/'vu0','--elf',GAME/'disc'/BOOT,
                     '--recipes',table,'--fp-exact',FORK/'recomp/vu_exact_keys.txt'],check=True)
     require('7B6F3FD151023587' in (gen/'vu1_table.cpp').read_text(),'Extra VU missing')
+    from vu_order import normalize
+    normalize(gen)
+
 def inject(path,anchor,replace):
     s=path.read_text()
     if replace in s:return
@@ -75,7 +78,12 @@ def patch_texture(name,raw):
     data=raw[64:64+im]
     if pix==4:data=bytes(j for i in data for j in (i&15,i>>4))
     p=Image.frombytes('L',(w,h),data)
-    if name=='BOOT_MC':
+    if name=='BOOT_BUTTON':
+        from buttons87 import controller_cells
+        controller_cells(p)
+        for i,caption in enumerate(('MOVE','SELECT','OK','BACK')):
+            label(p,(64*i,24,64,16),caption,255,66,14,True,9)
+    elif name=='BOOT_MC':
         for i,line in enumerate(mc):
             end=256 if i<13 else 360 if i<24 else 512
             row=p.crop((0,i*16,end,i*16+16))
@@ -158,7 +166,7 @@ def english():
     d=base/'en'
     d.mkdir(exist_ok=True)
     for name,size,fmt,src in catalog():
-        if not re.fullmatch('BOOT_MC|MENU_SELECT_PARTS0|PRO_WORD[12]|GAME_CLEAR_1|STAGE0._START_G.|BOSS..?_BOSS_E.|EVENT_EVENT_BG|REPORT_REPORT..',name):continue
+        if not re.fullmatch('BOOT_BUTTON|BOOT_MC|MENU_SELECT_PARTS0|PRO_WORD[12]|GAME_CLEAR_1|STAGE0._START_G.|BOSS..?_BOSS_E.|EVENT_EVENT_BG|REPORT_REPORT..',name):continue
         require(fmt==1,'Not BPE '+name)
         raw=unpack(src,size)
         new=patch_texture(name,raw)
@@ -170,7 +178,7 @@ def english():
         start=len(payload)
         payload.extend(buf)
         selected.append((size,key,start,len(payload),name))
-    require(len(selected)==33,'Unexpected number of assets '+str(len(selected)))
+    require(len(selected)==34,'Unexpected number of assets '+str(len(selected)))
     require(len({r[:2] for r in selected})==len(selected),'Identification collision')
     print('English',len(selected),'pages',len(payload),'packed bytes')
     path=gen/'tf6_en.hpp'

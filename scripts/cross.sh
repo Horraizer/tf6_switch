@@ -9,7 +9,7 @@ cmake -G Ninja -B build -S src \
   -DCMAKE_TOOLCHAIN_FILE="$DEVKITPRO/cmake/Switch.cmake" -DCMAKE_BUILD_TYPE=Release \
   -DPS2_GENERATED=/tmp/src/generated/tf6 -DNVK_SDK=/tmp/sdk/portlibs/switch \
   -DPS2_VULKAN=ON -DPS2_DEKO3D=ON -DPS2_SWITCH_GPU_BACKEND="$1" \
-  "-DSWITCH_TITLE=Thunder Force VI NX" -DSWITCH_VERSION=0.8.0 -DSWITCH_AUTHOR=Horraizer
+  "-DSWITCH_TITLE=Thunder Force VI NX" -DSWITCH_VERSION=0.8.7 -DSWITCH_AUTHOR=Horraizer
 grep -Fx "PS2_SWITCH_GPU_BACKEND:STRING=$1" build/CMakeCache.txt
 render=OFF
 if [ "$1" = dk3d ]; then render=ON; fi

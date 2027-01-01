@@ -158,6 +158,117 @@ index 0000000..75eb227
 +EGLBoolean eglWaitGL() { return EGL_FALSE; }
 +EGLBoolean eglWaitNative(EGLint) { return EGL_FALSE; }
 +}
+diff --git a/host/tf6_rumble.hpp b/host/tf6_rumble.hpp
+new file mode 100644
+index 0000000..88d8a70
+--- /dev/null
++++ b/host/tf6_rumble.hpp
+@@ -0,0 +1,105 @@
++#pragma once
++#include <cstdint>
++#include <cstdio>
++
++// The linked Switch SDL driver uses joystick instance 0..7 as the Npad
++// index and folds handheld into player one. Its rumble call addresses
++// only one actuator. Keep the game's two bands on both sides.
++namespace tf6::feedback {
++struct Output {
++    HidVibrationDeviceHandle handles[2]{};
++    HidNpadIdType id{};
++    HidNpadStyleTag style{};
++    int count = 0;
++    int device = -1;
++    unsigned command = 0, tick = 0, progress = 0;
++    std::uint64_t frame = 0;
++    bool reported = false, failed = false;
++
++    void stop() {
++        if (command && count) {
++            const HidVibrationValue silent[2] = {{0,160,0,320},{0,160,0,320}};
++            if (R_FAILED(hidSendVibrationValues(handles, silent, count))) count = 0;
++        }
++        command = 0;
++    }
++    void reset() {
++        stop();
++        count = 0;
++        device = -1;
++        failed = false;
++    }
++    void poll(int instance, unsigned motors, unsigned now, std::uint64_t current) {
++        if (instance != device) {
++            reset();
++            device = instance;
++            progress = now;
++        }
++        if (!motors || instance < 0 || instance > 7) {
++            stop();
++            progress = now;
++            return;
++        }
++        if (current != frame) {
++            frame = current;
++            progress = now;
++        }
++        if (now - progress >= 200) {
++            stop();
++            return;
++        }
++        if ((failed && now - tick < 500) || (motors == command && now - tick < 100)) return;
++        tick = now;
++        auto target = static_cast<HidNpadIdType>(instance);
++        unsigned styles = hidGetNpadStyleSet(target);
++        if (instance == 0 && !(styles & HidNpadStyleSet_NpadStandard)) {
++            target = HidNpadIdType_Handheld;
++            styles = hidGetNpadStyleSet(target);
++        }
++        const unsigned active = styles & HidNpadStyleSet_NpadStandard;
++        if (!active) {
++            reset();
++            device = instance;
++            failed = true;
++            return;
++        }
++        const auto next = static_cast<HidNpadStyleTag>(active & (0u - active));
++        if (!count || id != target || style != next) {
++            stop();
++            id = target;
++            style = next;
++            count = (style & HidNpadStyleSet_NpadFullCtrl) ? 2 : 1;
++            const auto rc = hidInitializeVibrationDevices(handles, count, id, style);
++            if (R_FAILED(rc)) {
++                if (!failed) std::fprintf(stderr, "[tf6-pad] vibration init failed %08x\n", unsigned(rc));
++                count = 0;
++                failed = true;
++                return;
++            }
++            reported = false;
++        }
++        const float low = float((motors >> 8) & 255u) / 255.0f;
++        const float high = (motors & 1u) ? 0.55f : 0.0f;
++        const HidVibrationValue values[2] = {{low,160,high,320},{low,160,high,320}};
++        const auto rc = hidSendVibrationValues(handles, values, count);
++        if (R_FAILED(rc)) {
++            if (!failed) std::fprintf(stderr, "[tf6-pad] vibration send failed %08x\n", unsigned(rc));
++            stop();
++            count = 0;
++            failed = true;
++            return;
++        }
++        if (!reported) {
++            std::fprintf(stderr, "[tf6-pad] vibration sent id=%u style=%u devices=%d\n", unsigned(id), unsigned(style), count);
++            reported = true;
++        }
++        command = motors;
++        failed = false;
++    }
++};
++inline Output ports[4];
++inline bool focused = true;
++inline void reset() {
++    for (auto &port : ports) port.reset();
++}
++} // namespace tf6::feedback
 diff --git a/host/tf6_trace.hpp b/host/tf6_trace.hpp
 new file mode 100644
 index 0000000..db558da
@@ -238,7 +349,7 @@ index 0000000..db558da
 +}
 +}
 diff --git a/host/window.cpp b/host/window.cpp
-index de46d97..ddb59d2 100644
+index de46d97..eeb717c 100644
 --- a/host/window.cpp
 +++ b/host/window.cpp
 @@ -1,4 +1,6 @@
@@ -248,14 +359,20 @@ index de46d97..ddb59d2 100644
 +#include "ps2/tf6_meter.hpp"
  #include "thread.hpp"
  #include "switch_clock.hpp"
-@@ -116,4 +118,6 @@ enum Button : std::uint16_t {
+@@ -59,4 +61,5 @@
+ #ifdef __SWITCH__
+ #include <switch.h>
++#include "tf6_rumble.hpp"
+ #endif
+ #ifdef __linux__
+@@ -116,4 +119,6 @@ enum Button : std::uint16_t {
  #ifdef PS2_DEKO3D_RENDER
  constexpr bool kSdlVideo = false;
 +#elif defined(__SWITCH__)
 +bool kSdlVideo = true;  // finalized after launch.txt and before SDL_Init
  #else
  constexpr bool kSdlVideo = true;
-@@ -267,13 +271,10 @@ bool attach_gpu() {
+@@ -267,13 +272,10 @@ bool attach_gpu() {
      return ps2::attach_window(target);
  #else
 -    // PS2_VK_PRESENT=1: the renderer blits into a swap chain image on the display and the driver presents it, instead of the picture
@@ -273,7 +390,60 @@ index de46d97..ddb59d2 100644
 +        target.height = 720;
          return ps2::attach_window(target);
      }
-@@ -2014,6 +2015,17 @@ void poll() {
+@@ -340,4 +342,15 @@ void stick(SDL_GameController *pad, SDL_GameControllerAxis ax, SDL_GameControlle
+
+ void rumble(int port) {
++#ifdef __SWITCH__
++    auto &out = tf6::feedback::ports[port];
++    SDL_GameController *pad = g_pads[port];
++    const unsigned motors = pad && tf6::feedback::focused ? ps2::pad_rumble(port) : 0;
++    if (!motors) {
++        out.stop();
++        return;
++    }
++    const int id = SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(pad));
++    out.poll(id, motors, SDL_GetTicks(), ps2::frames_run());
++#else
+     static double last_strong[4] = {};
+     static bool last_weak[4] = {};
+@@ -357,4 +370,5 @@ void rumble(int port) {
+     sent[port] = now;
+     SDL_GameControllerRumble(pad, static_cast<Uint16>(strong * 65535.0), weak ? 0xFFFF : 0, strong > 0.0 || weak ? 200 : 0);
++#endif
+ }
+
+@@ -445,8 +459,14 @@ void bind_port1_controller(int controller_idx, bool persist) {
+         }
+         if (other_port > 0) {
++#ifdef __SWITCH__
++            tf6::feedback::reset();
++#endif
+             std::swap(g_pads[0], g_pads[other_port]);
+             std::fprintf(stderr, "[pad] %s switched to port 1 (swapped with port %d)\n", dev.name.c_str(), other_port + 1);
+         } else {
+             if (g_pads[0]) {
++#ifdef __SWITCH__
++                tf6::feedback::reset();
++#endif
+                 SDL_GameControllerClose(g_pads[0]);
+                 g_pads[0] = nullptr;
+@@ -538,4 +558,7 @@ void close_pad(SDL_JoystickID id) {
+         if (!pad || SDL_JoystickInstanceID(SDL_GameControllerGetJoystick(pad)) != id) continue;
+         std::fprintf(stderr, "[pad] %s unplugged from port %d\n", or_unknown(SDL_GameControllerName(pad)), port + 1);
++#ifdef __SWITCH__
++        tf6::feedback::reset();
++#endif
+         SDL_GameControllerClose(pad);
+         pad = nullptr;
+@@ -1103,4 +1126,7 @@ void poll_port(int port) {
+     }
+     if (g_menu.is_open()) g_block_input[port] = true;
++#ifdef __SWITCH__
++    if (g_block_input[port]) tf6::feedback::ports[port].stop();
++#endif
+     if (g_block_input[port]) {
+         if (!pressed) g_block_input[port] = false;  // all let go: from the next pass on the game gets this port again
+@@ -2014,6 +2040,27 @@ void poll() {
      SDL_Event e;
      while (timed_poll_event(e)) {
 +        if (e.type == SDL_KEYDOWN && !e.key.repeat && e.key.keysym.scancode == SDL_SCANCODE_F3) {
@@ -284,6 +454,16 @@ index de46d97..ddb59d2 100644
 +            tf6::meter::chord(g_pads[0] && SDL_GameControllerGetButton(g_pads[0], SDL_CONTROLLER_BUTTON_LEFTSTICK) &&
 +                              SDL_GameControllerGetButton(g_pads[0], SDL_CONTROLLER_BUTTON_RIGHTSTICK));
 +        }
++#ifdef __SWITCH__
++        if (e.type == SDL_APP_WILLENTERBACKGROUND ||
++            (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_FOCUS_LOST)) {
++            tf6::feedback::focused = false;
++            tf6::feedback::reset();
++        }
++        if (e.type == SDL_APP_DIDENTERFOREGROUND ||
++            (e.type == SDL_WINDOWEVENT && e.window.event == SDL_WINDOWEVENT_FOCUS_GAINED))
++            tf6::feedback::focused = true;
++#endif
          window_stage("handling a window event");
          const EventTimer event_timer{e.type};
 +        if (e.type == SDL_CONTROLLERBUTTONDOWN && e.cbutton.button == SDL_CONTROLLER_BUTTON_RIGHTSTICK &&
@@ -291,7 +471,7 @@ index de46d97..ddb59d2 100644
 +            tf6::mark();
          if (e.type == SDL_QUIT) {
              ps2::flush_memory_card();  // right away: a save made a moment ago must not wait for the emulation to wind down
-@@ -2091,4 +2103,31 @@ void poll() {
+@@ -2091,4 +2138,31 @@ void poll() {
  }
 
 +SDL_Texture *g_fps_texture = nullptr;
@@ -323,7 +503,7 @@ index de46d97..ddb59d2 100644
 +
  std::atomic<double> g_shown_ms{0};  // PS2_PRESENT_LOG: time in show_pixels, added to the wait log's "showing the picture"
 
-@@ -2110,5 +2149,7 @@ void show_pixels(const std::uint32_t *rgba, std::uint32_t w, std::uint32_t h) {
+@@ -2110,5 +2184,7 @@ void show_pixels(const std::uint32_t *rgba, std::uint32_t w, std::uint32_t h) {
      SDL_RenderCopy(g_renderer, g_texture, nullptr, nullptr);
      draw_menu_sdl();
 +    draw_fps_sdl();
@@ -331,7 +511,7 @@ index de46d97..ddb59d2 100644
 +    tf6::meter::presented();
      g_shown_ms.store(g_shown_ms.load() + std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - shown_from).count());
  }
-@@ -2644,4 +2685,8 @@ void while_window_answers(const std::function<void()> &work) {
+@@ -2644,4 +2720,8 @@ void while_window_answers(const std::function<void()> &work) {
 
  bool open_window(bool fullscreen) {
 +#if defined(__SWITCH__) && !defined(PS2_DEKO3D_RENDER)
@@ -340,7 +520,7 @@ index de46d97..ddb59d2 100644
 +#endif
      const std::string script = ps2::os::env("PS2_PAD_SCRIPT"), pad_log = ps2::os::env("PS2_PAD_LOG"), no_beep = ps2::os::env("PS2_NO_BEEP");
      g_beep_on = no_beep.empty() || no_beep == "0";
-@@ -2901,4 +2946,8 @@ int run_window(const std::function<int()> &emulate) {
+@@ -2901,4 +2981,8 @@ int run_window(const std::function<int()> &emulate) {
  #endif
      g_gpu_present = attach_gpu();
 +    if (!kSdlVideo && !g_gpu_present) {
@@ -349,28 +529,28 @@ index de46d97..ddb59d2 100644
 +    }
      g_other_renderer = ps2::gs::backend_on();
      if (g_other_renderer) g_scale_now = g_scale_next = static_cast<int>(ps2::video_scale());  // PS2_SCALE can say more than the painter's 4
-@@ -2942,4 +2991,6 @@ int run_window(const std::function<int()> &emulate) {
+@@ -2942,4 +3026,6 @@ int run_window(const std::function<int()> &emulate) {
              last_cpu = cpu;
          }
 +        if (tf6::active)
 +            tf6::frame(std::chrono::duration<double, std::milli>(t1 - t0).count(), WaitLog::ms(t1), queued_ms());
          if (frame_log().file)
              frame_log().frame(std::chrono::duration<double, std::milli>(t1 - t0).count(), WaitLog::ms(t1), queued_ms());
-@@ -2950,4 +3001,6 @@ int run_window(const std::function<int()> &emulate) {
+@@ -2950,4 +3036,6 @@ int run_window(const std::function<int()> &emulate) {
          }
      };
 +    tf6::meter::start();
 +    tf6::begin();
      ps2::start_render_thread();
      if (!std::getenv("PS2_NO_VU_THREAD")) {
-@@ -2988,5 +3041,5 @@ int run_window(const std::function<int()> &emulate) {
+@@ -2988,5 +3076,5 @@ int run_window(const std::function<int()> &emulate) {
          }
          window_stage("drawing the pictures of the emulation (render_pending)");
 -        if (!waits().on) {
 +        if (!waits().on && !tf6::active) {
              if (ps2::render_pending(g_gpu_present, g_gpu_present ? none : copy, show_speed, 8.0) == ps2::Rendered::idle) {
                  window_stage("waiting for the emulation to post work (wait_render_work)");
-@@ -2996,5 +3049,7 @@ int run_window(const std::function<int()> &emulate) {
+@@ -2996,5 +3084,7 @@ int run_window(const std::function<int()> &emulate) {
          }
          const auto t0 = WaitLog::Clock::now();
 -        const bool idle = ps2::render_pending(g_gpu_present, g_gpu_present ? none : copy, show_speed, 8.0) == ps2::Rendered::idle;
@@ -379,8 +559,12 @@ index de46d97..ddb59d2 100644
 +        const bool idle = work == ps2::Rendered::idle;
          const auto t1 = WaitLog::Clock::now();
          if (idle) {
-@@ -3006,5 +3061,8 @@ int run_window(const std::function<int()> &emulate) {
+@@ -3005,6 +3095,12 @@ int run_window(const std::function<int()> &emulate) {
+         if (idle) waits().idle.store(waits().idle.load() + WaitLog::ms(t1));
      }
++#ifdef __SWITCH__
++    tf6::feedback::reset();
++#endif
      emulation.join();
 +    tf6::finish();
      ps2::gs::close_backend();
@@ -867,10 +1051,10 @@ index 0000000..e07cafc
 +} // namespace tf6::film
 diff --git a/runtime/include/ps2/tf6_meter.hpp b/runtime/include/ps2/tf6_meter.hpp
 new file mode 100644
-index 0000000..cb62ed7
+index 0000000..4f7fde0
 --- /dev/null
 +++ b/runtime/include/ps2/tf6_meter.hpp
-@@ -0,0 +1,148 @@
+@@ -0,0 +1,144 @@
 +#pragma once
 +#include <algorithm>
 +#include <array>
@@ -951,13 +1135,9 @@ index 0000000..cb62ed7
 +}
 +inline void start() {
 +    const char *v = std::getenv("TF6_FPS");
-+#ifdef __SWITCH__
-+    reset(!v || *v != '0');
-+#else
 +    reset(v && *v == '1');
-+#endif
 +    trace = std::getenv("TF6_TRACE") != nullptr;
-+    std::fprintf(stderr, "[tf6] R8.0 FPS=%d, L3+R3 toggle, completed presents, 90 intervals\n", int(on.load()));
++    std::fprintf(stderr, "[tf6] R8.7 FPS=%d, L3+R3 toggle, completed presents, 90 intervals\n", int(on.load()));
 +}
 +inline void chord(bool both) {
 +    static bool held = false;
@@ -1760,7 +1940,7 @@ index 467c646..5e53788 100644
      if (presents < 4) std::fprintf(stderr, "[deko] present #%u done\n", ++presents);
      static bool logged_first_frame = false;
 diff --git a/runtime/src/gs/gpu/gpu.cpp b/runtime/src/gs/gpu/gpu.cpp
-index 4426e0f..2976f1e 100644
+index 4426e0f..a94cd43 100644
 --- a/runtime/src/gs/gpu/gpu.cpp
 +++ b/runtime/src/gs/gpu/gpu.cpp
 @@ -1,2 +1,5 @@
@@ -1792,15 +1972,17 @@ index 4426e0f..2976f1e 100644
 +} g_tf6_scan_counts;
  // PS2_BLIT_CHECK=<file>: a second present pass from that WGSL file (the blit to compare with, e.g. blit.wgsl before a change), drawn
  // with g_blit into two textures of the window's size after every timed present of a PS2_GPU_PROFILE window run; the bytes are compared
-@@ -182,4 +203,7 @@ WGPUComputePipeline g_raster_mip = nullptr;
+@@ -182,4 +203,9 @@ WGPUComputePipeline g_raster_mip = nullptr;
  // g_raster_mip); nullptr without strips.
  WGPUComputePipeline g_raster_strips = nullptr, g_raster_strips_mip = nullptr;
 +WGPUComputePipeline g_tf6_pages = nullptr;
 +bool g_tf6_ids = false;
++bool g_tf6_fx = false;
++bool g_tf6_particle_cache = false, g_tf6_effect_shader = false;
 +unsigned long long g_tf6_packed_bytes = 0, g_tf6_page_bytes = 0, g_tf6_page_jobs = 0;
  WGPUComputePipeline g_upload_packed = nullptr;  // upload_packed in gs.wgsl; null: a shader file without it
  std::thread *g_raster_mip_thread = nullptr;  // never destroyed: a running thread's destructor at exit would end the program
-@@ -203,9 +227,10 @@ struct Command {
+@@ -203,9 +229,10 @@ struct Command {
      std::uint32_t hw = 0;  // the hardware path (g_hw): 1 fill the colour image, 2 write it back, 3 a render pass (param: g_hw_passes index)
      std::uint32_t slot = 0;  // hw 1, 2 and 4: which image pair
 -    bool packed = false;  // kUpload only: most of it is 4- and 8-bit texels, for the program that writes those a word at a time
@@ -1812,7 +1994,7 @@ index 4426e0f..2976f1e 100644
 +    if (c.packed == 2) return g_tf6_pages;
      if (c.packed && g_upload_packed) return g_upload_packed;
      if (c.pipeline != kRaster) return g_pipelines[c.pipeline];
-@@ -268,8 +293,13 @@ WGPURenderPipeline g_hw_load_depth[2] = {};  // by depth image format: [1] Depth
+@@ -268,8 +295,13 @@ WGPURenderPipeline g_hw_load_depth[2] = {};  // by depth image format: [1] Depth
  std::unordered_map<std::uint32_t, WGPURenderPipeline> g_hw_draw;
  WGPUShaderModule g_hw_module = nullptr;
 +// hw_vs maps vertex_index / 6 to the original shape. A triangle uses
@@ -1826,20 +2008,20 @@ index 4426e0f..2976f1e 100644
 +    bool triangles = false;  // old captures use the six-vertex path
  };
  struct HwPass {
-@@ -295,4 +325,5 @@ struct HwImages {
+@@ -295,4 +327,5 @@ struct HwImages {
      int rx0 = 0, ry0 = 0, rx1 = -1, ry1 = -1;  // valid
      int dx0 = 0, dy0 = 0, dx1 = -1, dy1 = -1;  // drawn, not written back
 +    bool deferred_z = false;
      bool zloaded = false;                      // the depth image holds the box (always, unless PS2_GS_HW_LAZY_Z)
      int sx0 = 0, sy0 = 0, sx1 = -1, sy1 = -1;  // PS2_GS_HW_PARTIAL: part of the retained box an upload changed under the image (in image coords)
-@@ -836,5 +867,5 @@ struct SetupCache {
+@@ -836,5 +869,5 @@ struct SetupCache {
 
  struct PreOp {
 -    bool clut = false;
-+    bool clut = false, pages = false;
++    bool clut = false, pages = false, direct_fx = false;
      std::uint8_t planes = 3u;
      std::uint32_t rec[12] = {};
-@@ -1304,5 +1335,30 @@ constexpr std::uint32_t kCacheWords = 4u << 20;
+@@ -1304,5 +1337,30 @@ constexpr std::uint32_t kCacheWords = 4u << 20;
  constexpr std::size_t kCacheMinBytes = 256;
 
 +// Full rows of contiguous PSMT8 pages. Every destination byte is written
@@ -1870,7 +2052,7 @@ index 4426e0f..2976f1e 100644
 +    unsigned page_stride;
      std::uint64_t key;
      std::uint32_t offset, words;
-@@ -1341,9 +1397,9 @@ std::uint64_t content_key(const std::uint8_t *p, std::size_t n) {
+@@ -1341,9 +1399,9 @@ std::uint64_t content_key(const std::uint8_t *p, std::size_t n) {
  }
 
 -bool cache_find(std::uint64_t key, const std::uint8_t *bytes, std::size_t n, std::uint32_t &offset) {
@@ -1882,14 +2064,14 @@ index 4426e0f..2976f1e 100644
 +        if (e.page_stride != stride || e.bytes != n || std::memcmp(g_cache_copy.data() + e.offset, bytes, n) != 0) continue;
          e.used = g_serial;
          offset = e.offset;
-@@ -1356,5 +1412,5 @@ bool cache_find(std::uint64_t key, const std::uint8_t *bytes, std::size_t n, std
+@@ -1356,5 +1414,5 @@ bool cache_find(std::uint64_t key, const std::uint8_t *bytes, std::size_t n, std
  void flush_pending_vram_copies();
 
 -bool cache_insert(std::uint64_t key, const std::uint8_t *bytes, std::size_t n, std::uint32_t &offset) {
 +bool cache_insert(unsigned stride, std::uint64_t key, const std::uint8_t *bytes, std::size_t n, std::uint32_t &offset) {
      const auto words = static_cast<std::uint32_t>((n + 3) / 4 + 1);
      if (words > kCacheWords / 4) return false;
-@@ -1385,6 +1441,14 @@ bool cache_insert(std::uint64_t key, const std::uint8_t *bytes, std::size_t n, s
+@@ -1385,6 +1443,14 @@ bool cache_insert(std::uint64_t key, const std::uint8_t *bytes, std::size_t n, s
      std::memcpy(to, bytes, n);
      post::drain();
 +    if (stride) {
@@ -1905,7 +2087,7 @@ index 4426e0f..2976f1e 100644
 +    g_cache_ring.push_back({stride,key, offset, words, n, g_serial, ++g_cache_uids});
      g_cache_uid = g_cache_uids;
      g_cache_index.emplace(key, &g_cache_ring.back());
-@@ -1623,4 +1687,27 @@ bool id_upload(const std::uint32_t *rec, std::uint64_t content) {
+@@ -1623,4 +1689,27 @@ bool id_upload(const std::uint32_t *rec, std::uint64_t content) {
      fmt_words(psm, rec[0], rec[1], f);
      bool changed = false;
 +    // Iterate whole PSMT8 blocks in exactly the generic cell order. Once
@@ -1933,14 +2115,14 @@ index 4426e0f..2976f1e 100644
 +    }
      for_cells(f, x0, y0, x1, y1, [&](std::uint32_t b, std::uint32_t cx0, std::uint32_t cy0, std::uint32_t cx1, std::uint32_t cy1) {
          const bool full = whole_words && cx0 >= x0 && cx1 <= x1 && cy0 >= full0 && cy1 < full_end;
-@@ -1694,5 +1781,5 @@ struct TexMemo {
+@@ -1694,5 +1783,5 @@ struct TexMemo {
  std::unordered_map<std::uint64_t, TexMemo> g_tex_memo;
 
 -bool texture_id_of(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, std::uint32_t tw, std::uint32_t th, const std::uint32_t *f, std::uint64_t &ident) {
 +bool texture_id_of(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, std::uint32_t tw, std::uint32_t th, const std::uint32_t *f, std::uint64_t &ident, bool cached_only = false) {
      const std::uint64_t key = mix64(mix64(mix64(bp, bw), psm), tw | (th << 8));
      auto it = g_tex_memo.find(key);
-@@ -1708,5 +1795,7 @@ bool texture_id_of(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, std::u
+@@ -1708,5 +1797,7 @@ bool texture_id_of(std::uint32_t bp, std::uint32_t bw, std::uint32_t psm, std::u
              return !m.picture;
          }
 +        if (cached_only) return false;
@@ -1948,7 +2130,13 @@ index 4426e0f..2976f1e 100644
 +        if (cached_only) return false;
          if (g_tex_memo.size() >= 4096) g_tex_memo.clear();
          it = g_tex_memo.emplace(key, TexMemo{}).first;
-@@ -1744,4 +1833,10 @@ struct Kept {
+@@ -1739,9 +1830,15 @@ bool texture_id(const std::uint32_t *w, std::uint64_t &ident) {
+ struct Kept {
+     std::uint32_t key[8];
+-    std::uint64_t pal, ident, used, batch;
++    std::uint64_t pal, ident, used, batch, created;
+     std::uint32_t offset, order;
+     bool live;
  };
  std::vector<Kept> g_kept;
 +// Hints hold indices only. Entries can move, be evicted or change owners.
@@ -1959,13 +2147,20 @@ index 4426e0f..2976f1e 100644
 +unsigned long long g_resident_same = 0, g_resident_hits = 0, g_resident_small = 0, g_resident_pixels = 0;
  std::vector<std::uint32_t> g_kept_free;
  std::unordered_multimap<std::uint64_t, std::uint32_t> g_kept_index;
-@@ -1807,4 +1902,5 @@ std::unordered_map<std::uint64_t, PackNameMemo> g_pack_hash_memo;
+@@ -1807,4 +1904,5 @@ std::unordered_map<std::uint64_t, PackNameMemo> g_pack_hash_memo;
  void dec_reset() {
      g_kept.clear();
 +    g_resident_hint.fill(ResidentHint{});
      g_kept_free.clear();
      g_kept_index.clear();
-@@ -3907,18 +4003,23 @@ void hw_forget(const Range &r) {
+@@ -3835,5 +3933,5 @@ void plan_decodes(std::uint32_t prims) {
+                     Kept &e = g_kept[at];
+                     std::copy(key, key + 8, e.key);
+-                    e.pal = pal, e.ident = ident, e.used = g_serial, e.batch = g_dec_batch, e.offset = offset, e.order = tw + th, e.live = true;
++                    e.pal = pal, e.ident = ident, e.used = e.created = g_serial, e.batch = g_dec_batch, e.offset = offset, e.order = tw + th, e.live = true;
+                     g_kept_index.emplace(kept_hash(key, pal, ident), at);
+                     ++g_dec_count.decoded;
+@@ -3907,22 +4005,31 @@ void hw_forget(const Range &r) {
  }
 
 -// After the batch's textures are in video memory: decide, write the offsets into the setups in the arena and dispatch the decodes.
@@ -1997,12 +2192,20 @@ index 4426e0f..2976f1e 100644
      }
 +}
 +
-+void hw_plan_decodes(const Batch &b, const std::uint64_t *covered, std::uint32_t setup_offset) {
++void hw_plan_decodes(const Batch &b, const std::uint64_t *covered, std::uint32_t setup_offset, std::uint8_t *stable) {
 +    ++g_dec_batch;
 +    const std::uint32_t setups = static_cast<std::uint32_t>(b.setups.size() / kSetupWords);
      static const int kKey[] = {12, 13, 14, 15, 16, 17, 18, 19, 20, 22};
      for (std::uint32_t i = 0; i < setups; ++i) {
-@@ -3947,41 +4048,77 @@ void hw_plan_decodes(const Batch &b, const std::uint32_t *heads, std::uint32_t s
+         const std::uint32_t *w = b.setups.data() + static_cast<std::size_t>(i) * kSetupWords;
+         if (!(w[0] & 2u) || !covered[i] || !((g_hw_dec_psms >> (w[14] & 63u)) & 1u)) continue;
++        // The FX profile uploads complete particle frames with a fresh ID.
++        // Only reuse a decode after validating both the texture and palette.
++        const bool particle = g_tf6_fx && w[14] == PSMT4 && w[15] == 0x0505u;
++        if (particle && (!g_tf6_particle_cache || w[13] != 1u)) continue;
+         std::uint32_t key[10];
+         for (int k = 0; k < 10; ++k) key[k] = w[kKey[k]];
+@@ -3947,45 +4054,86 @@ void hw_plan_decodes(const Batch &b, const std::uint32_t *heads, std::uint32_t s
              // cache the software path keeps across submits (g_kept), found again by content: Tekken Tag sends the same texture bytes every
              // frame, and the per-submit decodes above started over every frame. n is the coverage factor for these (the decode is paid once).
 -            if (g_hw_dec_keep && words > covered[i] * g_hw_dec_keep) ++g_hw_keep_why[0];
@@ -2025,7 +2228,7 @@ index 4426e0f..2976f1e 100644
 -                        found->batch = g_dec_batch;
 -                        offset = found->offset;
 +            if (g_hw_dec_keep) {
-+                const bool small = words > covered[i] * g_hw_dec_keep;
++                const bool small = particle ? covered[i] < 4096u : words > covered[i] * g_hw_dec_keep;
 +                std::uint32_t kkey[8];
 +                key_of(w, kkey);
 +                auto &hint = g_resident_hint[(w[12] ^ (w[12] >> 5) ^ (w[17] * 31u)) & 255u];
@@ -2033,8 +2236,9 @@ index 4426e0f..2976f1e 100644
 +                if (candidate && (!candidate->live || !std::equal(kkey, kkey + 8, candidate->key))) candidate = nullptr;
 +                // No upload or palette change inside this planning pass. The entry
 +                // has already been protected against eviction for this batch.
-+                if (candidate && candidate->batch == g_dec_batch && hint.slot == w[22]) {
++                if (candidate && !particle && candidate->batch == g_dec_batch && hint.slot == w[22]) {
 +                    offset = candidate->offset;
++                    if (stable) stable[i] = g_serial - candidate->created >= 3;
 +                    ++g_resident_same;
 +                    ++g_hw_dec_kept_found;
 +                } else if (small) {
@@ -2048,6 +2252,7 @@ index 4426e0f..2976f1e 100644
 +                        candidate->batch = g_dec_batch;
 +                        hint.slot = w[22];
 +                        offset = candidate->offset;
++                        if (stable) stable[i] = g_serial - candidate->created >= 3;
                          ++g_hw_dec_kept_found;
 -                    } else if (kept_room(tw + th, offset)) {
 -                        std::uint32_t at;
@@ -2088,6 +2293,7 @@ index 4426e0f..2976f1e 100644
 +                            found->used = g_serial;
 +                            found->batch = g_dec_batch;
 +                            offset = found->offset;
++                            if (stable) stable[i] = g_serial - found->created >= 3;
 +                            ++g_hw_dec_kept_found;
 +                        } else if (kept_room(tw + th, offset)) {
 +                            std::uint32_t at;
@@ -2100,7 +2306,7 @@ index 4426e0f..2976f1e 100644
 +                            }
 +                            Kept &e = g_kept[at];
 +                            std::copy(kkey, kkey + 8, e.key);
-+                            e.pal = pal, e.ident = ident, e.used = g_serial, e.batch = g_dec_batch, e.offset = offset, e.order = tw + th, e.live = true;
++                            e.pal = pal, e.ident = ident, e.used = e.created = g_serial, e.batch = g_dec_batch, e.offset = offset, e.order = tw + th, e.live = true;
 +                            g_kept_index.emplace(h, at);
 +                            if (g_hw_resident) hint = {at, w[22]};
 +                            ++g_hw_dec_n;
@@ -2114,7 +2320,13 @@ index 4426e0f..2976f1e 100644
 +                    else { ++g_resident_small; g_resident_pixels += covered[i]; }
                  }
              }
-@@ -4313,7 +4450,8 @@ struct HwWhy {
+         }
+         if (offset == ~0u) {
++            // For small or untracked particles retain the direct FX fallback.
++            if (particle) continue;
+             const std::uint32_t tw = w[15] & 0xFFu, th = w[15] >> 8;
+             const std::uint32_t words = 1u << (tw + th);
+@@ -4313,7 +4461,8 @@ struct HwWhy {
 
  // Video memory takes what was drawn into the images and not written back yet
 -void hw_write_back(int slot) {
@@ -2124,7 +2336,7 @@ index 4426e0f..2976f1e 100644
 +    if (defer_z && h.deferred_z && !h.dirty) return;
      const Range drawn = hw_drawn_range(h);
      hw_forget(drawn);
-@@ -4342,4 +4480,12 @@ void hw_write_back(int slot) {
+@@ -4342,4 +4491,12 @@ void hw_write_back(int slot) {
          ++g_hw_why.back_colour;
      }
 +    h.deferred_z = defer_z && h.zdirty;
@@ -2137,13 +2349,13 @@ index 4426e0f..2976f1e 100644
 +    }
      const bool back_depth_made = h.zdirty;
      if (h.zdirty) {
-@@ -4371,4 +4517,5 @@ void hw_touch(const Range &r, bool write, std::uint8_t planes = 3u, const PreOp
+@@ -4371,4 +4528,5 @@ void hw_touch(const Range &r, bool write, std::uint8_t planes = 3u, const PreOp
              continue;
          }
 +        if (h.deferred_z && r.hi > kMemorySize) hw_write_back(i);
          const std::uint8_t cp = h.written_planes;
          const std::uint8_t zp = psm_planes(h.zpsm);
-@@ -4512,6 +4659,66 @@ void hw_sync_all() {
+@@ -4512,6 +4670,66 @@ void hw_sync_all() {
 
  // Video memory is only read from here on (the display): bring it up to date, the images stay good.
 -void hw_sync_for_reading() {
@@ -2212,7 +2424,7 @@ index 4426e0f..2976f1e 100644
 +    return slot;
  }
 
-@@ -4613,4 +4820,55 @@ static inline std::uint32_t hw_fbmsk_channels(std::uint32_t fbmsk, std::uint32_t
+@@ -4613,4 +4831,55 @@ static inline std::uint32_t hw_fbmsk_channels(std::uint32_t fbmsk, std::uint32_t
  }
 
 +bool hw_depth_replaced(const Batch &b, std::uint32_t prims, int dlx0, int dly0, int dlx1, int dly1) {
@@ -2268,7 +2480,7 @@ index 4426e0f..2976f1e 100644
 +
  void hw_invalidate_overlaps(int slot, const Batch &b, int bx0, int by0, int bx1, int by1, bool need_z) {
      const Range mine_c = region(b.fbp, b.fbw, b.fpsm, bx0, by0, bx1, by1);
-@@ -4626,9 +4884,23 @@ void hw_invalidate_overlaps(int slot, const Batch &b, int bx0, int by0, int bx1,
+@@ -4626,9 +4895,23 @@ void hw_invalidate_overlaps(int slot, const Batch &b, int bx0, int by0, int bx1,
                                           (b.zwrite && theirs_z.overlaps(mine_z.lo, mine_z.hi)));
          if (!c_hit && !z_hit) continue;
 +        // The next frame uses the same depth memory with a different colour
@@ -2293,7 +2505,7 @@ index 4426e0f..2976f1e 100644
 +            if (c_hit || t.zdirty || !tf6_page(t) || !tf6_direct()) hw_write_back(i);
              const bool same_layout = t.fbp == b.fbp && t.fbw == b.fbw && t.fpsm == b.fpsm;
              const int ox0 = same_layout ? std::max(t.rx0, bx0) : t.rx0;
-@@ -4895,16 +5167,11 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
+@@ -4895,16 +5178,14 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
      static thread_local std::vector<std::uint32_t> head_words;
      head_words.resize(static_cast<std::size_t>(prims) * kHeadWords);
 -    {
@@ -2306,30 +2518,33 @@ index 4426e0f..2976f1e 100644
 -            std::memcpy(head, rec, kHeadWords * 4);
 -        }
 -    }
++    static thread_local std::vector<std::uint8_t> stable_effect;
++    const bool specialize = g_tf6_effect_shader && g_dual_source && rt_slot < 0 && g_hw_decode;
 +    if (rt_slot < 0 && g_hw_decode) {
 +        static thread_local std::vector<std::uint64_t> covered;
 +        covered.assign(b.setups.size() / kSetupWords, 0);
 +        hw_heads<true>(b.prims.data(), head_words.data(), prims, covered.data(), covered.size());
-+        hw_plan_decodes(b, covered.data(), setup_offset);
++        if (specialize) stable_effect.assign(covered.size(), 0);
++        hw_plan_decodes(b, covered.data(), setup_offset, specialize ? stable_effect.data() : nullptr);
 +    } else hw_heads<false>(b.prims.data(), head_words.data(), prims, nullptr, 0);
      const std::uint32_t *heads = head_words.data();
 -    if (rt_slot < 0) hw_plan_decodes(b, heads, setup_offset, prims);
      // the pair that holds these buffers, or else an empty one, or else the one drawn into longest ago
      int slot = -1;
-@@ -4999,4 +5266,5 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
+@@ -4999,4 +5280,5 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
      g_hw_current = slot;
      HwImages &h = g_hw_slot[slot];
 +    if (h.deferred_z) hw_write_back(slot);
      h.used = ++g_hw_tick;
      // PS2_GS_HW_LAZY_Z=1: depth is loaded only for batches that read or write it. Post-processing passes do neither (Tekken 5 even
-@@ -5005,5 +5273,5 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
+@@ -5005,5 +5287,5 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
      bool need_z = !lazy_z;
      for (std::uint32_t i = 0; i < prims && !need_z; ++i) {
 -        const std::uint32_t *v = b.setups.data() + static_cast<std::size_t>(b.prims[static_cast<std::size_t>(i) * kPrimWords]) * kSetupWords;
 +        const std::uint32_t *v = b.setups.data() + static_cast<std::size_t>(heads[static_cast<std::size_t>(i) * kHeadWords]) * kSetupWords;
          need_z = (v[0] & 512u) && (((v[7] >> 8) & 3u) >= 2u || !(v[0] & 32u));  // a test that compares, or a write
      }
-@@ -5042,4 +5310,8 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
+@@ -5042,4 +5324,8 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
      if (stats && g_hw_why.batches % 4000 == 0) {
          std::fprintf(stderr, "[gshw] draws %llu (split %llu, of them blended %llu); shapes %llu, in split draws %llu\n", g_runs_all, g_runs_split, g_runs_split_blend, g_prims_all, g_prims_split);
 +        if (g_tf6_pages) std::fprintf(stderr, "[tf6] cached pages jobs=%llu bytes=%llu converted=%llu\n",
@@ -2338,21 +2553,21 @@ index 4426e0f..2976f1e 100644
 +            g_resident_same, g_resident_hits, g_resident_small, g_resident_pixels);
          std::fprintf(stderr, "[gshw] decodes %llu (%llu texels), reused %llu, kept found %llu, read in place %llu\n", g_hw_dec_n, g_hw_dec_words, g_hw_dec_reused, g_hw_dec_kept_found, g_hw_dec_skipped);
          std::fprintf(stderr, "[gshw] kept decode refused: coverage %llu, no texture id %llu, no room %llu, size or region %llu\n", g_hw_keep_why[0], g_hw_keep_why[1], g_hw_keep_why[2], g_hw_keep_why[3]);
-@@ -5063,5 +5335,5 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
+@@ -5063,5 +5349,5 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
              bool depth = false;
              for (std::uint32_t i = 0; i < prims && !depth; ++i) {
 -                const std::uint32_t *v = b.setups.data() + static_cast<std::size_t>(b.prims[static_cast<std::size_t>(i) * kPrimWords]) * kSetupWords;
 +                const std::uint32_t *v = b.setups.data() + static_cast<std::size_t>(heads[static_cast<std::size_t>(i) * kHeadWords]) * kSetupWords;
                  depth = (v[0] & 512u) && (((v[7] >> 8) & 3u) >= 2u || !(v[0] & 32u));
              }
-@@ -5093,5 +5365,5 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
+@@ -5093,5 +5379,5 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
          if (whole) {
              for (std::uint32_t i = 0; i < prims; ++i) {
 -                const std::uint32_t *sc = b.setups.data() + static_cast<std::size_t>(b.prims[static_cast<std::size_t>(i) * kPrimWords]) * kSetupWords;
 +                const std::uint32_t *sc = b.setups.data() + static_cast<std::size_t>(heads[static_cast<std::size_t>(i) * kHeadWords]) * kSetupWords;
                  const int last = static_cast<int>(kHwSize) - 1;
                  lx0 = std::min(lx0, std::min(static_cast<int>(sc[10] & 0x7FFu), last));
-@@ -5173,47 +5445,12 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
+@@ -5173,47 +5459,12 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
          h.zstale = false;
      }
 -    if (load_z && prims > 0 && prims <= 128) {
@@ -2408,7 +2623,21 @@ index 4426e0f..2976f1e 100644
 +                         (unsigned long long)loads, (unsigned long long)avoided);
      }
      // word 4: the 16-bit depth image's rounding made a truncation like the GS's (hw_vs); words 6-8: RT source base, bw & max coords
-@@ -5307,9 +5544,13 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
+@@ -5284,5 +5535,12 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
+         else if (can_discard) variant = 1u;
+         else if (!(s[0] & 2u)) variant = 2u;
+-        else if (!(dec_generic & 1u) && g_arena.data()[setup_offset + static_cast<std::size_t>(rec[0]) * kSetupWords + 24] != 0xFFFFFFFFu) variant = 3u;
++        // Only stable, decoded, bilinear additive effects and fogged copy draws.
++        // New decodes, changed palettes, direct reads and render targets retain
++        // the generic program. Never force the decoded program in NOUSE mode.
++        else if ((!(dec_generic & 1u) ||
++                  (specialize && stable_effect[rec[0]] && (s[14] == PSMT4 || s[14] == PSMT8) &&
++                   ((s[0] == 0x6a3au && ((s[7] >> 12) & 255u) == 0x48u) ||
++                    (s[0] == 0x6a0fu && ((s[7] >> 12) & 255u) == 0xa8u && s[9] == 128u)))) &&
++                 g_arena.data()[setup_offset + static_cast<std::size_t>(rec[0]) * kSetupWords + 24] != 0xFFFFFFFFu) variant = 3u;
+         const std::uint32_t ch = hw_fbmsk_channels(s[4], b.fpsm, nullptr);
+         if (ch != 0u) color_written = true;
+@@ -5307,9 +5565,13 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
          memo[rec[0]] = keys[i] | static_cast<std::uint64_t>(fixes[i]) << 32;
      }
 -    if (const std::uint32_t *order = hw_group_shapes(heads, keys.data(), fixes.data(), prims))
@@ -2425,14 +2654,14 @@ index 4426e0f..2976f1e 100644
 +        } else {
              // a split run's second draw (the depth) follows its first
              if (!pass.runs.empty() && (pass.runs.back().key >> 16 & 3u) == 1u) {
-@@ -5318,5 +5559,5 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
+@@ -5318,5 +5580,5 @@ void hw_emit(const Batch &b, std::uint32_t prim_offset, std::uint32_t setup_offs
                  pass.runs.push_back(fail);
              }
 -            pass.runs.push_back({keys[i], fixes[i], i, 1, pass.draw_param, x0, y0, x1, y1});
 +            pass.runs.push_back({keys[i], fixes[i], i, 1, pass.draw_param, x0, y0, x1, y1, triangle});
          }
      }
-@@ -5730,7 +5971,18 @@ void emit_pre() {
+@@ -5730,7 +5992,18 @@ void emit_pre() {
      std::size_t i = 0;
      while (i < g_pre.size()) {
 +        if (g_pre[i].pages) {
@@ -2452,7 +2681,40 @@ index 4426e0f..2976f1e 100644
 +        while (j < g_pre.size() && !g_pre[j].pages && g_pre[j].clut == clut) {
              bool overlap = false;
              if (!clut)
-@@ -5854,7 +6106,9 @@ std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uin
+@@ -5744,12 +6017,14 @@ void emit_pre() {
+         if (g_emit.on) ++g_emit.groups;
+         const std::uint32_t count = static_cast<std::uint32_t>(j - i);
++        bool direct_fx = false;
+         std::uint64_t texels = 0, narrow = 0;  // all of them, and those of 4- and 8-bit textures
+         if (!clut)
+             for (std::size_t k = i; k < j; ++k) {
+                 const std::uint32_t psm = g_pre[k].rec[2], n = g_pre[k].rec[7];
++                direct_fx |= g_pre[k].direct_fx;
+                 texels += n;
+                 if (psm == 0x13u || psm == 0x14u) narrow += n;
+             }
+-        const bool packed = narrow * 2 > texels;
++        const bool packed = !direct_fx && narrow * 2 > texels;
+         if (!clut && g_upload_blocks) {  // the uploads in 8 x 8 squares (upload in gs.wgsl, prm(3) = 1), when every record allows it
+             bool fits = true;
+@@ -5851,10 +6126,25 @@ std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uin
+     std::uint32_t offset = 0, source = 0;
+     std::uint64_t upload_key = 0;
+-    if (n >= kCacheMinBytes) {
++    // Keep each complete particle frame in the submit arena. The normal upload
++    // shader writes individual pixels. Do not reuse a persistent source or
++    // suppress the copy when a previous animation used the same GS blocks.
++    op.direct_fx = g_tf6_fx && im.dpsm == PSMT4 && im.bpp == 4 && im.rrw == 32 && im.dbw == 1 &&
++                   !im.dsax && !im.dsay && !im.done && !lead_bits && im.total == 1024 && pixels == im.total;
++    if (op.direct_fx) {
++        upload_key = content_key(bytes, n);
++        static unsigned samples = 0;
++        if (samples < 128 && im.dbp >= 15641 && im.dbp <= 15713) {
++            ++samples;
++            std::fprintf(stderr, "[tf6-fx] f%llu dbp=%u source=%016llx\n", (unsigned long long)frame_count(),
++                         im.dbp, (unsigned long long)upload_key);
++        }
++    } else if (n >= kCacheMinBytes) {
          const std::uint64_t key = content_key(bytes, n);
          upload_key = key;
 -        bool cached = cache_find(key, bytes, n, offset);
@@ -2464,7 +2726,7 @@ index 4426e0f..2976f1e 100644
 +            cached = cache_insert(stride,key, bytes, n, offset);
              // The ring cannot evict its oldest entry while the pending submit reads it. A texture drawn every frame
              // is read again before the next insert, so without a submit here the cache would take nothing new
-@@ -5863,8 +6117,11 @@ std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uin
+@@ -5863,8 +6153,11 @@ std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uin
                  emit_all();
                  submit(nullptr);
 -                cached = cache_insert(key, bytes, n, offset);
@@ -2478,7 +2740,14 @@ index 4426e0f..2976f1e 100644
 +        }
          if (g_cache_seen.size() > 65536) g_cache_seen.clear();
      } else if ((g_tex_overrides_enabled || g_tex_dump_enabled || !g_tex_pack.empty()) && im.done == 0 && n >= 64) {
-@@ -5994,10 +6251,12 @@ void flush_image() {
+@@ -5907,5 +6200,5 @@ std::uint64_t queue_upload(const std::uint8_t *bytes, std::size_t size, std::uin
+     static const std::uint32_t skip_lo = std::getenv("PS2_UPLOAD_SKIP_LO") ? std::strtoul(std::getenv("PS2_UPLOAD_SKIP_LO"), nullptr, 16) : 0u;
+     static const std::uint32_t skip_hi = std::getenv("PS2_UPLOAD_SKIP_HI") ? std::strtoul(std::getenv("PS2_UPLOAD_SKIP_HI"), nullptr, 16) : 0x3FFFu;
+-    if (skip_same && !upload_changed && ((skip_psm >> (im.dpsm & 63u)) & 1u) && im.dbp >= skip_lo && im.dbp <= skip_hi && !g_live && !g_bench.capturing && !hw_slots_overlap(op.range, op.planes) && !g_pre.empty() && g_pre.back().image == op.image &&
++    if (skip_same && !op.direct_fx && !upload_changed && ((skip_psm >> (im.dpsm & 63u)) & 1u) && im.dbp >= skip_lo && im.dbp <= skip_hi && !g_live && !g_bench.capturing && !hw_slots_overlap(op.range, op.planes) && !g_pre.empty() && g_pre.back().image == op.image &&
+         std::memcmp(g_pre.back().rec, op.rec, sizeof op.rec) == 0) {
+         g_pre.pop_back();
+@@ -5994,10 +6287,12 @@ void flush_image() {
 
  // `reads_only`: what follows leaves video memory as it is (the display), so with several image pairs they stay good across it.
 -void flush_all(bool reads_only = false) {
@@ -2493,14 +2762,14 @@ index 4426e0f..2976f1e 100644
 +    return slot;
  }
 
-@@ -6090,5 +6349,5 @@ void run(Job &j) {
+@@ -6090,5 +6385,5 @@ void run(Job &j) {
      POST_STEP("polled");
      if (j.view) {
 -        wgpuSurfacePresent(g_surface);
 +        if (wgpuSurfacePresent(g_surface) == WGPUStatus_Success) tf6::meter::presented();
          POST_STEP("presented");
          wgpuTextureViewRelease(j.view);
-@@ -6304,5 +6563,43 @@ void ensure_capacity() {
+@@ -6304,5 +6599,43 @@ void ensure_capacity() {
  // The picture onto the window's texture: the blit (blit.wgsl) and the overlay panel, one render pass. With `pipeline` (PS2_BLIT_CHECK)
  // that present pass instead of g_blit, and no overlay.
 -void encode_present(WGPUCommandEncoder enc, WGPUTextureView view, const WGPUPassTimestampWrites *timestamps, WGPURenderPipeline pipeline = nullptr) {
@@ -2545,7 +2814,7 @@ index 4426e0f..2976f1e 100644
 +void encode_present(WGPUCommandEncoder enc, WGPUTextureView view, const WGPUPassTimestampWrites *timestamps, WGPURenderPipeline pipeline = nullptr, int sample_slot = -1) {
      WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
      color.view = view;
-@@ -6316,10 +6613,19 @@ void encode_present(WGPUCommandEncoder enc, WGPUTextureView view, const WGPUPass
+@@ -6316,10 +6649,19 @@ void encode_present(WGPUCommandEncoder enc, WGPUTextureView view, const WGPUPass
      WGPURenderPassEncoder rp = wgpuCommandEncoderBeginRenderPass(enc, &rd);
      const float w = static_cast<float>(g_surface_width), h = static_cast<float>(g_surface_height);
 -    const float aspect = g_options.widescreen ? 16.0f / 9.0f : 4.0f / 3.0f;
@@ -2568,13 +2837,13 @@ index 4426e0f..2976f1e 100644
 +    }
      if (!pipeline && g_overlay.on && g_overlay.group && g_surface_width && g_surface_height) {
          // the panel's own rectangle, cut to the window (a window made smaller than the panel shows its top left part)
-@@ -6636,5 +6942,4 @@ struct GsCap2 {
+@@ -6636,5 +6978,4 @@ struct GsCap2 {
  GsCap2 g_gscap2;
  bool g_gsreplay_skip_prepare = false;  // submit() skips finish_tiles/place_shapes (gsreplay2_run restored final state)
 -std::atomic<bool> g_gsreplay_active{false};  // gsreplay2_run is feeding: present() must not flush/submit (it would take the feeder's restored state with zeroed display regs)
 
  // GSR2 replay ring: immutable feeder snapshots. The feeder fills slot[write % kReplaySlots] from the
-@@ -6731,4 +7036,27 @@ void submit(WGPUTextureView present_view = nullptr) {
+@@ -6731,4 +7072,27 @@ void submit(WGPUTextureView present_view = nullptr) {
          enc = wgpuDeviceCreateCommandEncoder(g_device, nullptr);
      }
 +    // Resolve an older, deferred picture before it is read or overwritten.
@@ -2602,7 +2871,7 @@ index 4426e0f..2976f1e 100644
 +    }
      if (card_work) hw::live_encode_stage(enc);
      WGPUPassTimestampWrites writes = WGPU_PASS_TIMESTAMP_WRITES_INIT;
-@@ -6745,5 +7073,6 @@ void submit(WGPUTextureView present_view = nullptr) {
+@@ -6745,5 +7109,6 @@ void submit(WGPUTextureView present_view = nullptr) {
      }
      Pipeline current = kPipelines;
 -    bool current_mip = false, current_strips = false, current_packed = false;  // a batch kept per strip runs another program (g_raster_strips)
@@ -2610,7 +2879,7 @@ index 4426e0f..2976f1e 100644
 +    bool current_mip = false, current_strips = false;  // a batch kept per strip runs another program (g_raster_strips)
      ++g_submits;
      ++g_total_passes;
-@@ -6783,4 +7112,29 @@ void submit(WGPUTextureView present_view = nullptr) {
+@@ -6783,4 +7148,29 @@ void submit(WGPUTextureView present_view = nullptr) {
                  pass = nullptr;
              }
 +            if (c.hw == 7) {
@@ -2640,7 +2909,7 @@ index 4426e0f..2976f1e 100644
 +            }
              const HwPass &hp = g_hw_passes[c.param];
              if (hp.rt_slot >= 0 && hp.rt_copy && hp.rcx1 >= hp.rcx0 && hp.rcy1 >= hp.rcy0) {
-@@ -6838,12 +7192,31 @@ void submit(WGPUTextureView present_view = nullptr) {
+@@ -6838,12 +7228,31 @@ void submit(WGPUTextureView present_view = nullptr) {
              }
              std::uint32_t bound = ~0u;
 -            if (hp.rt_slot >= 0) {
@@ -2677,7 +2946,7 @@ index 4426e0f..2976f1e 100644
 +                }
                  if (run.draw_param != bound) {
                      const std::uint32_t draw_offset = run.draw_param * kParamStride;
-@@ -6859,9 +7232,39 @@ void submit(WGPUTextureView present_view = nullptr) {
+@@ -6859,9 +7268,39 @@ void submit(WGPUTextureView present_view = nullptr) {
                      scissor[3] = run.y1;
                  }
 -                wgpuRenderPassEncoderSetPipeline(rp, pipeline);
@@ -2722,14 +2991,14 @@ index 4426e0f..2976f1e 100644
 +                }
              }
              wgpuRenderPassEncoderEnd(rp);
-@@ -6904,5 +7307,5 @@ void submit(WGPUTextureView present_view = nullptr) {
+@@ -6904,5 +7343,5 @@ void submit(WGPUTextureView present_view = nullptr) {
      if (present_view) {
          wt::Scope s(wt::kRenderPass);
 -        encode_present(enc, present_view, nullptr);
 +        encode_present(enc, present_view, nullptr, nullptr, sample_slot);
      }
      if (async) {
-@@ -7080,5 +7483,6 @@ double bench_time(const std::vector<BenchBuffers> &bufs, unsigned skip, unsigned
+@@ -7080,5 +7519,6 @@ double bench_time(const std::vector<BenchBuffers> &bufs, unsigned skip, unsigned
              WGPUComputePassEncoder pass = wgpuCommandEncoderBeginComputePass(enc, nullptr);
              Pipeline current = kPipelines;
 -            bool current_mip = false, current_strips = false, current_packed = false;
@@ -2737,31 +3006,37 @@ index 4426e0f..2976f1e 100644
 +            bool current_mip = false, current_strips = false;
              for (std::size_t n = 0; n < g_bench.subs[i].commands.size(); ++n) {
                  const Command &c = g_bench.subs[i].commands[n];
-@@ -8112,5 +8516,5 @@ static void make_memory() {
+@@ -8112,5 +8552,5 @@ static void make_memory() {
      wgpuQueueWriteBuffer(g_queue, g_tables, 0, tables.data(), tables.size() * 4);
      g_clut = make_buffer(static_cast<std::uint64_t>(kClutSlots) * kClutEntries * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
 -    g_scratch = make_buffer((static_cast<std::uint64_t>(g_copy_words) + 2ull * g_field_words) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc);
 +    g_scratch = make_buffer((static_cast<std::uint64_t>(g_copy_words) + 2ull * g_field_words) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
      g_cache = make_buffer(static_cast<std::uint64_t>(kCacheWords) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopyDst);
      const bool overrides_on = g_tex_overrides_enabled || !g_tex_pack.empty();
-@@ -8265,4 +8669,6 @@ bool init(Mode m, std::uint32_t wanted_scale) {
+@@ -8265,4 +8705,6 @@ bool init(Mode m, std::uint32_t wanted_scale) {
      if (const char *decode = std::getenv("PS2_DECODE")) g_decode = std::atoi(decode) != 0;
      g_hw_decode = os::env("PS2_HW_DECODE") == "1";
 +    g_hw_resident = os::env("PS2_HW_RESIDENT") == "1";
 +    if (g_hw_resident) std::fprintf(stderr, "[gshw] resident texture lookup on\n");
      if (const char *cover = std::getenv("PS2_HW_DECODE_COVER")) g_hw_dec_cover = std::strtoull(cover, nullptr, 10);
      if (const char *keep = std::getenv("PS2_HW_DECODE_KEEP")) g_hw_dec_keep = std::strtoull(keep, nullptr, 10);
-@@ -8427,4 +8833,6 @@ static bool compile_pipelines() {
+@@ -8427,4 +8869,6 @@ static bool compile_pipelines() {
      say_mip_line();
      if (g_raster_mip) wgpuComputePipelineRelease(g_raster_mip);
 +    if (g_tf6_pages) wgpuComputePipelineRelease(g_tf6_pages);
 +    g_tf6_pages=nullptr;
      if (g_upload_packed) wgpuComputePipelineRelease(g_upload_packed);
      g_upload_packed = nullptr;
-@@ -8467,4 +8875,11 @@ static bool compile_pipelines() {
+@@ -8467,4 +8911,17 @@ static bool compile_pipelines() {
      }
      if (strips && !(g_raster_strips = make_pipeline(kRaster, false, true))) return false;
 +    g_tf6_ids=os::env_on("TF6_IDS");
++    g_tf6_fx=os::env_on("TF6_FX");
++    g_tf6_particle_cache = g_tf6_fx && os::env_on("TF6_PARTICLES");
++    g_tf6_effect_shader = os::env_on("TF6_EFFECT_SHADER");
++    if (g_tf6_particle_cache || g_tf6_effect_shader)
++        std::fprintf(stderr, "[tf6] particle cache=%d effect shader=%d\n", int(g_tf6_particle_cache), int(g_tf6_effect_shader));
++    if (g_tf6_fx) std::fprintf(stderr, "[tf6-fx] direct 32x32 PSMT4 effects\n");
 +#ifdef PS2_DEKO3D_RENDER
 +    if (os::env_on("TF6_PAGES") && !std::getenv("PS2_GS_CAPTURE2") && !std::getenv("PS2_GPU_BENCH")) {
 +        g_tf6_pages=make_pipeline(kUpload,false,false,"tf6_pages");
@@ -2770,7 +3045,7 @@ index 4426e0f..2976f1e 100644
 +#endif
      if (shader_text.empty() || shader_text.find("fn upload_packed(") != std::string::npos) g_upload_packed = make_pipeline(kUpload, false, false, "upload_packed");
      std::fprintf(stderr, "[gpu] %d shaders compiled in %.0f ms\n", kPipelines, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - compile_start).count());
-@@ -8509,4 +8924,15 @@ WGPUTextureFormat hw_depth_format(bool d16 = false) {
+@@ -8509,4 +8966,15 @@ WGPUTextureFormat hw_depth_format(bool d16 = false) {
  // The images, layouts and pipelines of the hardware path
  bool hw_init() {
 +    if (os::env_on("TF6_INDEX") && !g_tf6_indices) {
@@ -2786,7 +3061,7 @@ index 4426e0f..2976f1e 100644
 +    }
      const auto texture = [](WGPUTextureFormat format, WGPUTextureUsage usage) {
          WGPUTextureDescriptor td = WGPU_TEXTURE_DESCRIPTOR_INIT;
-@@ -8671,16 +9097,23 @@ bool hw_init() {
+@@ -8671,16 +9139,23 @@ bool hw_init() {
      cd.compute.entryPoint = view("hw_load_color");
      g_hw_load = wgpuDeviceCreateComputePipeline(g_device, &cd);
 -    cd.compute.entryPoint = view("hw_load_color_pg");
@@ -2815,7 +3090,7 @@ index 4426e0f..2976f1e 100644
 +    if (page_mode && (!g_hw_load_pg || !g_hw_back_pg)) return false;
 
      g_hw_load_depth[0] = hw_render_pipeline("hw_full_vs", "hw_load_depth", false, true, WGPUCompareFunction_Always, nullptr);
-@@ -10463,4 +10896,38 @@ bool attach_surface(const SurfaceTarget &target) {
+@@ -10463,4 +10938,38 @@ bool attach_surface(const SurfaceTarget &target) {
      rd.fragment = &fragment;
      g_blit = wgpuDeviceCreateRenderPipeline(g_device, &rd);
 +#ifdef PS2_DEKO3D_RENDER
@@ -2854,7 +3129,7 @@ index 4426e0f..2976f1e 100644
 +#endif
      wgpuShaderModuleRelease(module);
      if (const std::string path = os::env("PS2_BLIT_CHECK"); !path.empty() && !g_blit_ref) {
-@@ -10514,6 +10981,12 @@ void detach_surface() {
+@@ -10514,6 +11023,12 @@ void detach_surface() {
      if (!g_surface) return;
      wait_idle();
 +    release(meter_group, wgpuBindGroupRelease);
@@ -2867,13 +3142,13 @@ index 4426e0f..2976f1e 100644
 +    release(g_tf6_crisp, wgpuRenderPipelineRelease);
      release(g_blit, wgpuRenderPipelineRelease);
      wgpuSurfaceUnconfigure(g_surface);
-@@ -10522,4 +10995,5 @@ void detach_surface() {
+@@ -10522,4 +11037,5 @@ void detach_surface() {
      wgpuDevicePoll(g_device, true, nullptr);  // the swap chain goes now: a window takes only one
  #endif
 +    g_tf6_previous.clear();
      g_have_previous = false;
      ++g_picture_epoch;
-@@ -10627,5 +11101,12 @@ struct FakeStatus {
+@@ -10627,5 +11143,12 @@ struct FakeStatus {
  // rectangle of the second read circuit that goes over it (all zero when there is none).
  // The display kernel's work: the picture comes from a card target when one holds it current, else from memory (after what the card holds newer there is written back).
 -void push_display(const DisplaySource &src, std::uint32_t scratch_at, std::uint32_t param) {
@@ -2887,34 +3162,34 @@ index 4426e0f..2976f1e 100644
 +    }
      if (g_live) {
          const DisplayOverlay &o = src.overlay;
-@@ -10686,5 +11167,5 @@ void set_scale(std::uint32_t new_scale) {
+@@ -10686,5 +11209,5 @@ void set_scale(std::uint32_t new_scale) {
      if (g_readback) wgpuBufferRelease(g_readback);
      g_vram = make_buffer(static_cast<std::uint64_t>(kMemorySize) * g_scale * g_scale, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
 -    g_scratch = make_buffer((static_cast<std::uint64_t>(g_copy_words) + 2ull * g_field_words) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc);
 +    g_scratch = make_buffer((static_cast<std::uint64_t>(g_copy_words) + 2ull * g_field_words) * 4, WGPUBufferUsage_Storage | WGPUBufferUsage_CopySrc | WGPUBufferUsage_CopyDst);
      g_readback = make_buffer(static_cast<std::uint64_t>(g_copy_words) * 4, WGPUBufferUsage_MapRead | WGPUBufferUsage_CopyDst);
 
-@@ -10708,4 +11189,5 @@ void set_scale(std::uint32_t new_scale) {
+@@ -10708,4 +11231,5 @@ void set_scale(std::uint32_t new_scale) {
      compile_pipelines();
 
 +    g_tf6_previous.clear();
      g_have_previous = false;
      g_blend_fields = false;  // no field at the new scale yet
-@@ -10716,5 +11198,5 @@ void set_scale(std::uint32_t new_scale) {
+@@ -10716,5 +11240,5 @@ void set_scale(std::uint32_t new_scale) {
          push_display(g_last_src, current, param);
          const float sw = static_cast<float>(g_surface_width), sh = static_cast<float>(g_surface_height);
 -        const float aspect = g_options.widescreen ? 16.0f / 9.0f : 4.0f / 3.0f;
 +        const float aspect = g_tf6_wide ? 16.0f / 9.0f : 4.0f / 3.0f;
          const float vw = std::min(sw, sh * aspect), vh = vw / aspect;
          const std::uint32_t blit[8] = {g_last_src.width * g_scale, g_last_src.height * g_scale, current, previous, blend_word(), static_cast<std::uint32_t>(vw), static_cast<std::uint32_t>(vh), ps2::video_options()};
-@@ -10761,5 +11243,5 @@ void picture_key(const DisplaySource &src, std::uint32_t (&key)[30]) {
+@@ -10761,5 +11285,5 @@ void picture_key(const DisplaySource &src, std::uint32_t (&key)[30]) {
      const std::uint32_t words[30] = {src.fbp, src.fbw, src.psm, src.dbx, src.dby, src.width, src.height, src.halved ? 1u : 0u, o.active ? 1u : 0u, o.fbp, o.fbw, o.psm, o.dbx, o.dby,
                                       static_cast<std::uint32_t>(o.x), static_cast<std::uint32_t>(o.y), o.width, o.height, g_surface_width, g_surface_height,
 -                                     g_options.widescreen ? 1u : 0u, ps2::video_options(), g_scale, g_overlay.on ? 1u : 0u, g_overlay.x, g_overlay.y, g_overlay.width, g_overlay.height, g_picture_epoch,
 +                                     g_tf6_wide ? 1u : 0u, ps2::video_options(), g_scale, g_overlay.on ? 1u : 0u, g_overlay.x, g_overlay.y, g_overlay.width, g_overlay.height, g_picture_epoch,
                                       static_cast<std::uint32_t>(ps2::deinterlace_mode())};
      std::memcpy(key, words, sizeof words);
-@@ -10770,9 +11252,10 @@ bool present(const DisplaySource &src) {
+@@ -10770,9 +11294,10 @@ bool present(const DisplaySource &src) {
      if (g_gsreplay_active.load()) return true;  // gsreplay2_run presents its own pictures (gsreplay_submit)
      g_last_src = src;
 +    g_tf6_wide = tf6::aspect::pages.wide(src.fbp,g_options.widescreen);
@@ -2926,7 +3201,7 @@ index 4426e0f..2976f1e 100644
 +    const int scanout = flush_all(true, true);
      if (log.on) log.lap(log.flush);
      static const std::string skip_asked = os::env("PS2_PRESENT_SKIP");
-@@ -10816,7 +11299,7 @@ bool present(const DisplaySource &src) {
+@@ -10816,7 +11341,7 @@ bool present(const DisplaySource &src) {
      g_blend_fields = src.halved && g_have_previous && g_last_width == src.width && g_last_height == src.height && !weave_off;
      const std::uint32_t param = display_params(src, current);
 -    push_display(src, current, param);
@@ -2936,21 +3211,21 @@ index 4426e0f..2976f1e 100644
 +    const float aspect = g_tf6_wide ? 16.0f / 9.0f : 4.0f / 3.0f;
      const float vw = std::min(sw, sh * aspect), vh = vw / aspect;
      const std::uint32_t blit[8] = {src.width * g_scale, src.height * g_scale, current, previous, blend_word(), static_cast<std::uint32_t>(vw), static_cast<std::uint32_t>(vh), ps2::video_options()};
-@@ -10864,5 +11347,5 @@ bool present(const DisplaySource &src) {
+@@ -10864,5 +11389,5 @@ bool present(const DisplaySource &src) {
          {
              wt::Scope s(wt::kPresent);
 -            wgpuSurfacePresent(g_surface);
 +            if (wgpuSurfacePresent(g_surface) == WGPUStatus_Success) tf6::meter::presented();
          }
  #endif
-@@ -11243,5 +11726,5 @@ bool present_again() {
+@@ -11243,5 +11768,5 @@ bool present_again() {
      // window's size, the picture look and the Deinterlace choice of now
      const float sw = static_cast<float>(g_surface_width), sh = static_cast<float>(g_surface_height);
 -    const float aspect = g_options.widescreen ? 16.0f / 9.0f : 4.0f / 3.0f;
 +    const float aspect = g_tf6_wide ? 16.0f / 9.0f : 4.0f / 3.0f;
      const float vw = std::min(sw, sh * aspect), vh = vw / aspect;
      const std::uint32_t tail[4] = {blend_word(), static_cast<std::uint32_t>(vw), static_cast<std::uint32_t>(vh), ps2::video_options()};
-@@ -11346,7 +11829,7 @@ bool display(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::ui
+@@ -11346,7 +11871,7 @@ bool display(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::ui
      g_last_src = src;
      apply_pending_scale();
 -    flush_all();
@@ -2960,13 +3235,13 @@ index 4426e0f..2976f1e 100644
 +    push_display(src, 0, param, scanout);
      submit();
      width = src.width * g_scale;
-@@ -11354,4 +11837,5 @@ bool display(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::ui
+@@ -11354,4 +11879,5 @@ bool display(const DisplaySource &src, std::vector<std::uint32_t> &rgba, std::ui
      rgba.resize(static_cast<std::size_t>(width) * height);
      read_back(g_scratch, rgba.size() * 4, rgba.data());
 +    if (scanout >= 0) for (auto &pixel : rgba) pixel |= 0xff000000u;
      return true;
  }
-@@ -11397,5 +11881,5 @@ void suspend() {
+@@ -11397,5 +11923,5 @@ void suspend() {
      // Every buffer goes, small ones too: wgpu puts them into shared blocks of 64 to 256 MB, and 16 bytes keep a whole block. It always keeps the
      // block that is emptied last, so the ones in the first and smallest block (the first that make_memory makes) go at the end.
 -    for (WGPUBuffer *b : {&g_params, &g_data, &g_scratch, &g_cache, &g_decoded, &g_query_resolve, &g_query_read, &g_vram, &g_tables, &g_clut, &g_readback}) release(*b, wgpuBufferRelease);
@@ -3302,14 +3577,14 @@ index 211b243..590f3f4 100644
              set_ee32(args, entry->sector);
              set_ee32(args + 4, entry->size);
 diff --git a/runtime/src/iop/cpu.cpp b/runtime/src/iop/cpu.cpp
-index 585bf27..161ee68 100644
+index 585bf27..b46c76f 100644
 --- a/runtime/src/iop/cpu.cpp
 +++ b/runtime/src/iop/cpu.cpp
 @@ -177,5 +177,5 @@ struct BlockHead {
      std::uint32_t p;             // physical byte offset in RAM of the first word
      std::uint16_t n;             // instructions (0: the first one cannot be in a block, it runs one by one)
 -    std::uint16_t words;         // words kept to check (n, or 1 for an empty block)
-+    std::uint16_t saved;         // BlockOp offset of original words, or zero for an unpacked block
++    std::uint16_t saved;         // BlockOp offset of original words, or zero for short inline words
      std::uint32_t succ_pc[2];    // the last block that followed it: on falling through [0] or on a jump [1], by virtual pc ...
      std::uint32_t succ_at[2];    // ... and its arena index (0: none)
 @@ -189,4 +189,15 @@ static_assert(sizeof(BlockHead) == kHeadOps * sizeof(BlockOp));
@@ -3328,7 +3603,71 @@ index 585bf27..161ee68 100644
 +namespace {
 
  constexpr unsigned kMaxBlock = 64;
-@@ -226,5 +237,6 @@ void submit_hot_block(std::uint32_t at) {
+@@ -203,4 +214,63 @@ std::uint64_t g_code_lines[kRamSize / 64 / 64];
+ inline bool code_line(std::uint32_t q) { return (g_code_lines[q >> 12] >> ((q >> 6) & 63u)) & 1u; }
+
++// TF6's IOP mixer has 31 consecutive eight-instruction sample groups.
++// A slice can end partway through a native block. Resume at whole groups
++// without changing the slice deadline. The final sample updates pointers
++// and branches differently, so leave that one to the ordinary dispatcher.
++constexpr std::uint32_t kMixStart = 0x60408;
++constexpr unsigned kMixCount = 31;
++constexpr auto kMixWords = [] {
++    std::array<std::uint32_t, kMixCount * 8> words{};
++    for (unsigned i = 0; i < kMixCount; ++i) {
++        auto *w = words.data() + 8 * i;
++        const unsigned src = ((i - 31u) * 2) & 0xffff;
++        const unsigned dst = ((i - 31u) * 4) & 0xffff;
++        w[0] = i ? (0x84c20000u | src) : 0x85020000u;
++        w[1] = 0;
++        w[2] = 0x00450018u;
++        w[3] = i ? (0x8c830000u | dst) : 0x8ce30000u;
++        w[4] = 0x00006012u;
++        w[5] = 0x000c1203u;
++        w[6] = 0x00621821u;
++        w[7] = i ? (0xac830000u | dst) : 0xace30000u;
++    }
++    return words;
++}();
++
++static unsigned mix_span(Cpu &c, unsigned offset, std::int64_t budget) {
++    auto *r = c.r;
++    const auto src = r[8], dst = r[7];
++    if (g_watch_hi || src > kRamSize - 64 || dst > kRamSize - 128 ||
++        r[6] != src + 62 || r[4] != dst + 124 || (src < dst + 128 && dst < src + 64) ||
++        (dst < kMixStart + 1048 && kMixStart < dst + 128)) return 0;
++    const unsigned first = offset / 32;
++    const unsigned count = budget / 8 < kMixCount - first ? unsigned(budget / 8) : kMixCount - first;
++    for (unsigned line = dst & ~63u; line < dst + 128; line += 64)
++        if (code_line(line)) return 0;
++    // Include the original NOPs. No assumptions about the code between calls.
++    if (std::memcmp(g_ram + kMixStart + offset, kMixWords.data() + first * 8, count * 32)) return 0;
++    // Only the last group's temporary registers survive. Keep the low
++    // product truncation before the arithmetic shift, including overflow.
++    const auto gain = std::int32_t(r[5]);
++    std::int64_t product = 0;
++    std::uint32_t scaled = 0, sum = 0;
++    for (unsigned i = first; i < first + count; ++i) {
++        std::int16_t sample;
++        std::memcpy(&sample, g_ram + src + 2 * i, 2);
++        product = std::int64_t(sample) * gain;
++        scaled = std::uint32_t(std::int32_t(std::uint32_t(product)) >> 8);
++        sum = ram32(dst + 4 * i) + scaled;
++        set_ram32(dst + 4 * i, sum);
++    }
++    c.hi = std::uint32_t(std::uint64_t(product) >> 32);
++    c.lo = r[12] = std::uint32_t(product);
++    r[2] = scaled;
++    r[3] = sum;
++#ifdef TF6_COUNT_MIX
++    TF6_COUNT_MIX(count);
++#endif
++    return count * 8;
++}
++
+ inline BlockHead &head(std::uint32_t at) { return *reinterpret_cast<BlockHead *>(g_arena.data() + at); }
+
+@@ -226,5 +296,6 @@ void submit_hot_block(std::uint32_t at) {
      std::uint32_t words[kMaxBlock];
      const BlockOp *ops = g_arena.data() + at + kHeadOps;
 -    for (unsigned i = 0; i < h.n; ++i) words[i] = ops[i].w;
@@ -3336,7 +3675,7 @@ index 585bf27..161ee68 100644
 +    else for (unsigned i = 0; i < h.n; ++i) words[i] = ops[i].w;
      live::note_hot(h.p, h.hash, words, h.n);
  }
-@@ -260,19 +272,36 @@ std::uint32_t build_block(std::uint32_t p, const std::int16_t *code) {
+@@ -260,19 +331,39 @@ std::uint32_t build_block(std::uint32_t p, const std::int16_t *code) {
      }
      const auto at = static_cast<std::uint32_t>(g_arena.size());
 -    g_arena.resize(at + kHeadOps + n + 1);
@@ -3357,12 +3696,6 @@ index 585bf27..161ee68 100644
 +        dispatch[used++] = BlockOp{w, code[op], static_cast<std::uint8_t>(i), 0};
      }
 -    ops[n] = BlockOp{n ? 0u : ram32(p), code[kBad], static_cast<std::uint8_t>(n), 0};
-+    const auto saved = static_cast<std::uint16_t>(used < n ? used + 1 : 0);
-+    g_arena.resize(at + kHeadOps + used + 1 + (saved ? (n + 1) / 2 : 0));
-+    BlockOp *ops = g_arena.data() + at + kHeadOps;
-+    std::memcpy(ops, dispatch, used * sizeof(*ops));
-+    ops[used] = BlockOp{n ? 0u : ram32(p), code[kBad], static_cast<std::uint8_t>(n), 0};
-+    if (saved) std::memcpy(ops + saved, raw_words, n * sizeof(*raw_words));
      const std::uint64_t hash = n ? live::block_hash(p, raw_words, static_cast<std::uint16_t>(n)) : 0ull;
      live::NativeFn native = nullptr;
 -    if (hash && !g_native_by_hash.empty()) {
@@ -3376,19 +3709,60 @@ index 585bf27..161ee68 100644
          if (const auto it = g_native_by_hash.find(hash); it != g_native_by_hash.end()) native = it->second;
      }
 -    head(at) = BlockHead{g_epoch, hash, native, p, static_cast<std::uint16_t>(n), static_cast<std::uint16_t>(n ? n : 1), {0, 0}, {0, 0}, 0u, native ? kSubmitted : 0u};
++    // Bound native entries never dispatch individual BlockOps. Bailouts
++    // resume at step, so retain only their exact bytes and the sentinel.
++    if (native) used = 0;
++    const auto saved = static_cast<std::uint16_t>((used < n || n >= 4) ? used + 1 : 0);
++    g_arena.resize(at + kHeadOps + used + 1 + (saved ? (n + 1) / 2 : 0));
++    BlockOp *ops = g_arena.data() + at + kHeadOps;
++    std::memcpy(ops, dispatch, used * sizeof(*ops));
++    ops[used] = BlockOp{n ? 0u : ram32(p), code[kBad], static_cast<std::uint8_t>(n), 0};
++    if (saved) std::memcpy(ops + saved, raw_words, n * sizeof(*raw_words));
 +    head(at) = BlockHead{g_epoch, hash, native, p, static_cast<std::uint16_t>(n), saved, {0, 0}, {0, 0}, 0u, native ? kSubmitted : 0u};
      for (std::uint32_t q = p; q < p + (n ? n : 1) * 4; q += 4) g_code_lines[q >> 12] |= std::uint64_t{1} << ((q >> 6) & 63u);
      g_block_at[first] = at;
-@@ -286,5 +315,7 @@ inline bool block_valid(std::uint32_t at) {
+@@ -285,11 +376,19 @@ inline bool block_valid(std::uint32_t at) {
+     const BlockOp *want = g_arena.data() + at + kHeadOps;
      const std::uint8_t *have = g_ram + h.p;
-     std::uint32_t diff = 0;
+-    std::uint32_t diff = 0;
 -    for (unsigned i = 0; i < h.words; ++i) {
-+    if (h.saved) return std::memcmp(have, want + h.saved, h.n * sizeof(std::uint32_t)) == 0;
-+    const unsigned words = h.n ? h.n : 1;
-+    for (unsigned i = 0; i < words; ++i) {
-         std::uint32_t x;
-         std::memcpy(&x, have + i * 4, 4);
-@@ -338,6 +369,11 @@ void execute(Cpu &c, std::int64_t &budget_out) {
+-        std::uint32_t x;
+-        std::memcpy(&x, have + i * 4, 4);
+-        diff |= x ^ want[i].w;
++    // Most IOP blocks are short. Keep a contiguous reference for larger
++    // blocks and compare only their exact bytes, including packed NOPs.
++    const unsigned n = h.n ? h.n : 1;
++    if (h.saved) {
++        const auto *raw = reinterpret_cast<const std::uint8_t *>(want + h.saved);
++        if (n >= 4 && n <= 8)
++            return std::memcmp(have, raw, 16) == 0 &&
++                   std::memcmp(have + n*4-16, raw + n*4-16, 16) == 0;
++        if (n == 64) return std::memcmp(have, raw, 256) == 0;
++        return std::memcmp(have, raw, n * 4) == 0;
+     }
+-    return diff == 0;
++    if (ram32(h.p) != want[0].w) return false;
++    if (n == 1) return true;
++    if (ram32(h.p + 4) != want[1].w) return false;
++    return n == 2 || ram32(h.p + 8) == want[2].w;
+ }
+
+@@ -300,9 +399,12 @@ inline bool block_valid(std::uint32_t at) {
+ // the next one and the budget live in locals; they are written back to the Cpu before every call that could look at them or change
+ // them (system call, HLE function, COP0 status, hardware load or store, a fault) and read back after it, and on every way out.
+-void execute(Cpu &c, std::int64_t &budget_out) {
++void execute_slice(Cpu &c, std::int64_t &budget_out, bool contiguous) {
+     // Statically lifted modules first (Phase 2 M3.2): a hash/base-verified module consumes the slice itself;
+     // refusal (relocation shift, tampered bytes, uncovered instruction) runs the interpreter below, counted
+     // in iop::interpreted_calls(). With nothing registered this is one empty-vector check.
+-    if (try_ioprecomp(c, budget_out)) return;
++    if (try_ioprecomp(c, budget_out, contiguous)) {
++        ++g_epoch;
++        return;
++    }
+     static const bool probing = load_probes();
+     // PS2_IOP_BLOCKS=0: every instruction one by one, as before the blocks (to compare); PS2_IOP_PROBE needs that too
+@@ -338,8 +440,15 @@ void execute(Cpu &c, std::int64_t &budget_out) {
      const char *const block_code = static_cast<const char *>(kBlockCode[0]);
      if (live::g_ready.load(std::memory_order_acquire) && !snapshot::speculating()) [[unlikely]] drain_native();
 -    const bool live_on = live::active() && !snapshot::speculating();
@@ -3401,8 +3775,70 @@ index 585bf27..161ee68 100644
 +    const bool live_on = (training || live::active()) && !snapshot::speculating();
 +    const std::uint32_t hot_limit = training ? 2048u : live_on ? live::hot_threshold() : 0u;
      const std::uint32_t hot_window = live_on ? static_cast<std::uint32_t>(kernel::now() / live::kHotWindow) : 0u;
-     ++g_epoch;  // anything may have written RAM since the last call
-@@ -480,4 +516,17 @@ enter: {
+-    ++g_epoch;  // anything may have written RAM since the last call
++    // Only the scheduler can guarantee that no external writer ran
++    // between consecutive slices. Stores and LOAD still invalidate code.
++    if (!contiguous) ++g_epoch;
+     std::int64_t budget = budget_out;
+     std::uint32_t next = c.pc, after = c.npc;  // c.pc and c.npc
+@@ -347,4 +456,5 @@ void execute(Cpu &c, std::int64_t &budget_out) {
+     std::uint32_t pc, w, rs, rt, rd;
+     Decoded d;
++    bool short_tail = false;
+     // the running block: its virtual start, the pc after it (set by its branch), its physical bytes, its size and its operation
+     std::uint32_t base = 0, bnext = 0, bp = 0, bbytes = 0, bn = 0;
+@@ -363,5 +473,5 @@ void execute(Cpu &c, std::int64_t &budget_out) {
+ #define DISPATCH()                                                                                                               \
+     do {                                                                                                                         \
+-        if (blocks && after == next + 4) {                                                                                       \
++        if (blocks && !short_tail && after == next + 4) {                                                                                       \
+             from_at = 0;                                                                                                         \
+             goto block;                                                                                                          \
+@@ -434,11 +544,28 @@ void execute(Cpu &c, std::int64_t &budget_out) {
+     } while (0)
+
+-    // the first instruction runs one by one: the switch may be wanted already, and the loop leaves after one instruction then
++    // A pending switch must still stop after the very first instruction.
++    // Never start a block inside a branch delay slot or a probe.
++    if (blocks && !live_on && !kernel::switch_pending() && after == next + 4 &&
++        !(next & 3u) && r[0] == 0 && budget >= kMaxBlock) goto block;
+     goto step;
+
+ block: {
++    if (budget <= 0) goto step;
+     const std::uint32_t p = phys(next);
+     if (p >= 0x00800000u) [[unlikely]] goto step;
+     const std::uint32_t q = p & (kRamSize - 1);
++    const unsigned offset = q - kMixStart;
++    if (offset < kMixCount * 32 && !live_on && budget >= 8 && (budget < 64 || (offset & 255u))) {
++        // Step to a sample boundary after a preemption. Keep aligned full
++        // blocks on the existing native path.
++        if (offset & 31u) goto step;
++        if (const unsigned used = mix_span(c, offset, budget)) {
++            budget -= used;
++            next += used * 4;
++            after = next + 4;
++            if (budget < 8) short_tail = true;
++            DISPATCH();
++        }
++    }
+     at = g_block_at[q >> 2];
+     if (at) [[likely]] {
+@@ -460,5 +587,12 @@ block: {
+ enter: {
+     BlockHead &h = head(at);
+-    if (h.n == 0 || budget < h.n) goto step;
++    if (h.n == 0) goto step;
++    // A partial slice cannot reach the end of this straight-line block.
++    // Use normal per-instruction decoding through the next slice boundary.
++    // STEP still fetches live bytes, checks the budget and handles delay slots.
++    if (budget < h.n) {
++        short_tail = true;
++        goto step;
++    }
+     if (h.native) {
+         // Run this block (and any chained hot successors in the same compiled cluster) as native code.
+@@ -480,4 +614,17 @@ enter: {
          }
      }
 +#ifndef __SWITCH__
@@ -3420,6 +3856,14 @@ index 585bf27..161ee68 100644
 +#endif
      budget -= h.n;
      bn = h.n;
+@@ -813,3 +960,7 @@ op_bad:
+ }
+
++void execute(Cpu &c, std::int64_t &budget) {
++    execute_slice(c, budget, false);
++}
++
+ }
 diff --git a/runtime/src/iop/iop_live.cpp b/runtime/src/iop/iop_live.cpp
 index ee4f1d0..9b8e65b 100644
 --- a/runtime/src/iop/iop_live.cpp
@@ -3494,6 +3938,117 @@ index ee4f1d0..9b8e65b 100644
 +    }
      if (!g || !g->worker || n == 0) return;
      std::lock_guard lock(g->mutex);
+diff --git a/runtime/src/iop/ioprecomp.cpp b/runtime/src/iop/ioprecomp.cpp
+index 52dafb7..2cdd7ae 100644
+--- a/runtime/src/iop/ioprecomp.cpp
++++ b/runtime/src/iop/ioprecomp.cpp
+@@ -70,6 +70,7 @@ bool ioprecomp_on_module_linked(const std::string &module_name, std::uint32_t ba
+ }
+
+-int try_ioprecomp(Cpu &c, std::int64_t &budget) {
++int try_ioprecomp(Cpu &c, std::int64_t &budget, bool &contiguous) {
+     if (g_active.empty()) return 0;
++    contiguous = false;  // A lifted module may write RAM even if it falls back.
+     const std::uint32_t pc = phys_of(c.pc);
+     for (std::size_t i = 0; i < g_active.size(); ++i) {
+diff --git a/runtime/src/iop/ioprecomp.hpp b/runtime/src/iop/ioprecomp.hpp
+index 4a7f083..374cadf 100644
+--- a/runtime/src/iop/ioprecomp.hpp
++++ b/runtime/src/iop/ioprecomp.hpp
+@@ -38,5 +38,5 @@ bool ioprecomp_on_module_linked(const std::string &module_name, std::uint32_t ba
+ // execute() entry guard: 1 = compiled code consumed the slice, 0 = run the interpreter (counted in
+ // interpreted_calls() only when an active module matched and had to hand back or failed verification).
+-int try_ioprecomp(Cpu &c, std::int64_t &budget);
++int try_ioprecomp(Cpu &c, std::int64_t &budget, bool &contiguous);
+ std::uint64_t iop_compiled_calls();
+ std::uint64_t iop_interpreted_calls();  // Phase 2 M3.2 fallback telemetry
+diff --git a/runtime/src/iop/kernel.cpp b/runtime/src/iop/kernel.cpp
+index d55d6f1..897f6e5 100644
+--- a/runtime/src/iop/kernel.cpp
++++ b/runtime/src/iop/kernel.cpp
+@@ -30,4 +30,5 @@ namespace ps2::iop {
+
+ void execute(Cpu &c, std::int64_t &budget);
++void execute_slice(Cpu &c, std::int64_t &budget, bool contiguous);
+
+ namespace kernel {
+@@ -145,5 +146,5 @@ void before_registry_write() {
+ void set_current(int id) {
+     g_current = id;
+-    const auto it = g_threads.find(id);
++    const auto it = id ? g_threads.find(id) : g_threads.end();
+     g_current_thread = it == g_threads.end() ? nullptr : &it->second;
+ }
+@@ -171,5 +172,7 @@ void do_switch() {
+     if (next) {
+         next->status = kRun;
+-        set_current(next->id);
++        // best_ready just returned the actual node in g_threads.
++        g_current = next->id;
++        g_current_thread = next;
+         g_cpu = next->context;
+         g_suspended = next->suspended;
+@@ -677,9 +680,9 @@ void interrupt_state(bool suspended) { g_suspended = suspended; }
+ bool interrupts_suspended() { return g_suspended; }
+
+-void deliver_interrupts() {
+-    if (g_suspended || g_nesting) return;
++static bool poll_interrupts() {
++    if (g_suspended || g_nesting) return false;
+     for (unsigned guard = 0; guard < 64; ++guard) {
+         const int line = hw::next_pending_interrupt();
+-        if (line < 0) return;
++        if (line < 0) return guard != 0;
+         hw::acknowledge_interrupt(static_cast<unsigned>(line));
+         auto it = g_interrupts.find(static_cast<unsigned>(line));
+@@ -690,6 +693,9 @@ void deliver_interrupts() {
+         if (result == 0 && line < 32) hw::set_interrupt_mask(static_cast<unsigned>(line), false);
+     }
++    return true;
+ }
+
++void deliver_interrupts() { poll_interrupts(); }
++
+ void trace_hle(const char *library, const char *function, const Cpu &c) {
+     if (!g_trace_hle) return;
+@@ -835,4 +841,7 @@ void run(std::uint64_t ee_cycles) {
+     std::vector<Event> deferred;
+     const Slice outer = std::exchange(g_slice, Slice{});  // a SIF call answered inside a library call brings the IOP up to date: run() in run()
++    // This token never crosses an EE handoff, nested run or save/load.
++    // Keep every original slice boundary, interrupt check and deadline.
++    bool contiguous = false;
+     while (g_now < g_target) {
+         deferred.clear();
+@@ -844,4 +853,5 @@ void run(std::uint64_t ee_cycles) {
+         const bool deliverable = !running || running->status != kRun;
+         while (!g_events.empty() && g_events.top().at <= g_now) {
++            contiguous = false;
+             const Event due = g_events.top();
+             const bool hardware = due.job.kind == kJobSpuTick || due.job.kind == kJobDmaDone;
+@@ -861,9 +871,13 @@ void run(std::uint64_t ee_cycles) {
+         for (Event &e : deferred) g_events.push(std::move(e));
+         if (deliverable) {
+-            deliver_interrupts();
+-            if (g_switch) do_switch();
++            if (poll_interrupts()) contiguous = false;
++            if (g_switch) {
++                contiguous = false;
++                do_switch();
++            }
+         }
+         // Jobs and interrupt handlers can fault or change the current thread.
+         if (!current()) {
++            contiguous = false;
+             const std::uint64_t next = g_events.empty() ? g_target : std::min(g_target, g_events.top().at);
+             g_now = std::max(g_now, next);
+@@ -877,5 +891,6 @@ void run(std::uint64_t ee_cycles) {
+         {
+             const cost::Timer exec_time(cost::kIopExec);
+-            execute(g_cpu, g_slice.left);
++            execute_slice(g_cpu, g_slice.left, contiguous);
++            contiguous = true;
+         }
+         const std::uint64_t used = std::exchange(g_slice, Slice{}).used();
 diff --git a/runtime/src/iop/sio2.cpp b/runtime/src/iop/sio2.cpp
 index 26159a5..9ff1e8a 100644
 --- a/runtime/src/iop/sio2.cpp
@@ -3813,7 +4368,7 @@ index 71c92bf..83cbbc5 100644
              in.pop(h);
              if (split) {
 diff --git a/runtime/src/vif.cpp b/runtime/src/vif.cpp
-index 48b05a5..042cc32 100644
+index 48b05a5..26503d7 100644
 --- a/runtime/src/vif.cpp
 +++ b/runtime/src/vif.cpp
 @@ -61,4 +61,7 @@ bool defer_enabled() {
@@ -3894,6 +4449,51 @@ index 48b05a5..042cc32 100644
 +    g_v4_mode.store(direct ? (std::getenv("PS2_WAIT_STATS") ? 2u : 1u) : 0u,std::memory_order_relaxed);
      for (Unit &u : g_units) u = Unit{};
      for (History &h : g_hist) h = History{};
+@@ -1157,4 +1207,44 @@ void transfer_words(int unit, const std::uint32_t *words, std::uint32_t count) {
+         return;
+     }
++    // A split V4-32 UNPACK often leaves only its command in the FIFO.
++    // Borrow the following span for this call. Only the threaded VIF1
++    // path has separate DMA and vector memory. Keep the normal handler
++    // for interrupts, incomplete transfers, mode changes and split VU.
++    if (unit==1 && !u.stalled && u.pending_size()==1 && !u.mode && !g_pipe &&
++        g_v4_mode.load(std::memory_order_relaxed) && (on_vu_thread() || shadow(1))) {
++        const std::uint32_t cmd=u.pending[u.pending_head];
++        if ((cmd>>24)==0x6cu) {
++            const std::uint32_t need=data_words(cmd,u);
++            if (need<=count) {
++                History &h=g_hist[hist_index(1)];
++                const auto base=h.received-count;
++                if (on_vu_thread()) {
++                    h.last[h.head++ & 7u]={cmd,need,base-1};
++                    execute(1,cmd,words,Ctx{u,true,false});
++                } else {
++                    // Same as run() for a dry, unmasked mode-zero UNPACK.
++                    u.code=cmd;
++                    u.num=0;
++                }
++                const auto pos=need+run(1,words+need,count-need,base+need);
++                if (pos==count) {
++                    u.pending.clear();
++                    u.pending_head=0;
++                } else {
++                    // Preserve the residual FIFO and its cursor exactly as
++                    // process() would, including the compaction threshold.
++                    const auto head=u.pending.size()+pos;
++                    if (head>=4096) {
++                        u.pending.assign(words+pos,words+count);
++                        u.pending_head=0;
++                    } else {
++                        u.pending.insert(u.pending.end(),words,words+count);
++                        u.pending_head=head;
++                    }
++                }
++                return;
++            }
++        }
++    }
+     const std::size_t old = u.pending.size();
+     u.pending.resize(old + static_cast<std::size_t>(count));
 diff --git a/runtime/src/vif.hpp b/runtime/src/vif.hpp
 index 03966b3..f92f66d 100644
 --- a/runtime/src/vif.hpp

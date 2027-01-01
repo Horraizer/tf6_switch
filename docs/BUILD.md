@@ -27,7 +27,7 @@ TF6_DISTRO to the name shown by `wsl --list --quiet`. Keep these variables
 in the same shell for all steps. Stop if any command reports an error.
 
 ```powershell
-git clone -c core.autocrlf=false https://github.com/Horraizer/tf6_switch.git
+git clone -c core.autocrlf=false --branch v0.8.7 https://github.com/Horraizer/tf6_switch.git
 Set-Location tf6_switch
 $env:TF6_DISTRO = 'Ubuntu'
 $iso = 'C:/Games/TF6.iso'
@@ -71,20 +71,24 @@ output is missing, then cross-compiles in a network-disabled container.
 py -3.12 -B scripts/translate.py $iso
 py -3.12 -B scripts/r4.py
 py -3.12 -B scripts/prepare_host.py
-.\build.cmd --reuse --iso $iso --backend dk3d --profile quick79 --jobs 8 --output artifacts/r80-final-deko
+.\build.cmd --reuse --iso $iso --backend dk3d --profile play87 --jobs 8 --output artifacts/r87-deko
 py -3.12 -B scripts/check.py
 py -3.12 -B scripts/update.py deko
 ```
 
 Here `--reuse` refers to the game units produced by translate.py above.
-The first translation and IOP training are local, automated runs. An IOP
-hash mismatch stops the build. Check the image revision, pinned tools and
+The first translation and IOP training are local, automated runs.
+The translation step also prepares SDL2 in `upstream/switch/third_party/sdl2`.
+If CMake reports missing SDL2 development files, run
+`bash scripts/setup.sh --native-only` from inside `upstream/switch`
+in Git Bash, then return to the project root and rerun prepare_host.py.
+An IOP hash mismatch stops the build. Check the image revision, pinned tools and
 training log. Do not disable the hash check.
 
-R80 also checks the seven input units used by the CPU adapter. If one
+The build also checks the seven input units used by the CPU adapter. If one
 differs, check the translation revision and start from unmodified local
 output. The build adds the CPU changes only to the private source ZIP.
-For an existing R79 checkout use a separate clean upstream clone at
+For an older checkout, use a separate clean upstream clone at
 the pinned commit. Keep the older installation for comparisons.
 
 Every build needs a new output directory. The audit and update scripts
@@ -94,7 +98,7 @@ folder aside before reusing those names. Check `cross.log` and
 
 ## SD layout
 
-Copy everything inside `artifacts/r80-final-deko/package/` to the SD root.
+Copy everything inside `artifacts/r87-deko/package/` to the SD root.
 
 ```text
 switch/ps22switch/thunder-force-vi/
@@ -104,25 +108,33 @@ switch/ps22switch/thunder-force-vi/
     disc/SLPM_550.96
 ```
 
-The small update in `artifacts/update-r80/` contains only the NRO and
+The small update in `artifacts/update-r87/` contains only the NRO and
 launch file. It requires an existing installation. Keep all generated
-game files, builds, training data and source.zip private.
+game files, builds, training data and source.zip private. The update is
+`artifacts/update-r87/TF6-r87-deko3d-update.zip`. It changes both files,
+including the setting that hides the FPS meter at startup.
 
 ## Profiles
 
 After running update.py, choose one file under
-`artifacts/update-r80/profiles/<name>/launch.txt`, copy it next to the
+`artifacts/update-r87/profiles/<name>/launch.txt`, copy it next to the
 NRO and restart. Use one profile at a time.
 
 | Name | Behavior |
 | --- | --- |
-| quick79 | Normal play with AA, both R79 optimizations and direct saves |
-| quick | Disable page reuse and identity tracking, keep AA and R80 CPU changes |
-| intro79 | Play the opening sequence |
-| light79 | Thread waits |
-| measure79 | CPU, VU and GPU profiling |
-| gpu79 | Individual GPU dispatch times, additional overhead |
-| resident | Legacy virtual card for compatibility only |
+| play87 | Normal gameplay, edge smoothing, optimized effects, native saves and hidden FPS meter |
+| particles86 | Particle cache with the general shader |
+| fx85 | Direct particle reads without the R86 optimizations |
+| quick79 | Earlier renderer settings without the R85 FX path |
+| intro79 | Play the opening sequence with earlier renderer settings |
+| measure87 | Gameplay optimizations plus CPU, IOP, VU and GPU diagnostics |
+| gpu79 | Per-dispatch GPU timing on the earlier renderer |
+| resident | Legacy virtual memory card for compatibility |
+
+Use **play87** to restore normal settings. Diagnostic and older profiles
+can start with the FPS display visible. Click both sticks together to
+toggle it. The profile controls only the launch settings. All profiles
+use the same R87 executable.
 
 Legacy and direct saves are independent after the first import.
 For a bug report, include the build version, profile, docked or handheld

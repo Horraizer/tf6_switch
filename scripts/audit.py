@@ -31,10 +31,26 @@ def audit(out):
     backend=data['backend']
     with zipfile.ZipFile(out/'source.zip') as source:
         require(source.read('generated/tf6/tf6_cpu.hpp')==cpu80.header.read_bytes(),'CPU header')
+        require(source.read('generated/tf6/tf6_iop.hpp')==iop82.header.read_bytes(),'IOP header')
+        for part in ('cpu.cpp','kernel.cpp','ioprecomp.hpp','ioprecomp.cpp'):
+            path='runtime/src/iop/'+part
+            require(source.read(path)==(FORK/path).read_bytes(),'IOP source '+part)
+            if part.endswith('.cpp'):
+                require(path[:-4]+'.o' in (out/'cross.log').read_text(errors='replace'),'IOP object '+part)
+        require(b'mix_span' in source.read('runtime/src/iop/cpu.cpp') and b'execute_slice' in source.read('runtime/src/iop/cpu.cpp'),'Missing scheduler changes')
         for name in sorted(cpu80.targets):
             path='generated/tf6/'+name
-            require(source.read(path)==cpu80.inject(name,(FORK/path).read_bytes()),'CPU edits '+name)
+            require(source.read(path)==iop82.inject(name,cpu80.inject(name,(FORK/path).read_bytes())),'CPU edits '+name)
             require(path[:-4]+'.o' in (out/'cross.log').read_text(errors='replace'),'Missing object '+name)
+        import save78
+        require(source.read('generated/tf6/tf6_save.hpp')==save78.header.read_bytes(),'Save header')
+        for part in ('unit_0014.cpp','unit_0030.cpp','unit_0038.cpp','unit_003A.cpp'):
+            path='generated/tf6/'+part
+            require(source.read(path)==save78.inject(part,(FORK/path).read_bytes()),'Save edits '+part)
+            require(path[:-4]+'.o' in (out/'cross.log').read_text(errors='replace'),'Save object '+part)
+        vif=source.read('runtime/src/vif.cpp')
+        require(vif==(FORK/'runtime/src/vif.cpp').read_bytes() and b'need+run(1,words+need' in vif,'VIF1 path')
+        require('runtime/src/vif.o' in (out/'cross.log').read_text(errors='replace'),'Missing VIF1 object')
         camera=source.read('generated/tf6/unit_000C.cpp')
         require(camera.startswith(b'#include "ps2/tf6_aspect.hpp"\n#include "ps2/system.hpp"\n') and
                 camera.count(b'tf6::aspect::project(ps2::g_options.widescreen)')==1 and
@@ -45,20 +61,26 @@ def audit(out):
     require('generated/tf6/unit_0035.o' in (out/'cross.log').read_text(errors='replace'),'Missing stage 5 compile')
     pinned=git('rev-parse','HEAD')
     require(data['fork']==pinned,'Wrong revision')
-    require(data['cross_exit']==0 and data['profile']==('quick79' if backend=='dk3d' else 'stock'),'Unexpected build profile')
+    expected='play87'
+    require(launch('play87')==launch('fx86').replace('TF6_FPS=1','TF6_FPS=0'),'R87 defaults')
+    require(launch('fx86')==launch('fx85')+'TF6_PARTICLES=1\nTF6_EFFECT_SHADER=1\n','R86 flags')
+    require(launch('fx85')==launch('quick79')+'TF6_FX=1\n','Unexpected FX base')
+    require(data['cross_exit']==0 and data['profile']==expected,'Unexpected build profile')
     pkg=out/'package/switch/ps22switch'/TITLE
     require(data['files'][(pkg/'disc.iso').relative_to(out).as_posix()]==ISO,'Unexpected disc')
-    for f,expected in data['files'].items():
-        checked(out/f,expected)
+    for f,file_sha in data['files'].items():
+        checked(out/f,file_sha)
     require((pkg/'launch.txt').read_bytes()==launch(data['profile']).encode('ascii'),'Launch mismatch')
     checked(pkg/'disc'/BOOT,ELF)
     head=(pkg/(TITLE+'.nro')).read_bytes()
+    require(all(v in head for v in (b'TF6_PARTICLES\0',b'TF6_EFFECT_SHADER\0',b'[tf6] particle cache=',b'hw_fs_dec_opaque')), 'Missing effects')
+    require(b'TF6_FX\0' in head and b'[tf6-fx] direct 32x32' in head,'Missing direct FX path')
     start=struct.unpack_from('<I',head,24)[0]
     require(head[16:20]==b'NRO0' and head[start:start+4]==b'ASET','Bad header')
     nacp=start+struct.unpack_from('<Q',head,start+24)[0]
     require(head[nacp:].startswith(b'Thunder Force VI NX\0'),'NACP')
     require(b'[tf6] backend=' in head and (b'dk3d\0' in head)==(backend=='dk3d'),'Bad backend label')
-    require(all(k in head for k in [b'BOOT_MC',b'REPORT_REPORT15',b'MENU_SELECT_PARTS0',b'BOSS6_BOSS_E6']), 'Missing English textures')
+    require(all(k in head for k in [b'BOOT_BUTTON',b'BOOT_MC',b'REPORT_REPORT15',b'MENU_SELECT_PARTS0',b'BOSS6_BOSS_E6']), 'Missing English textures')
     cache=(out/'CMakeCache.txt').read_text()
     require('PS2_SWITCH_GPU_BACKEND:STRING='+backend in cache,'Wrong backend')
     log=(out/'cross.log').read_text()
@@ -68,10 +90,13 @@ def audit(out):
     cmd=['wsl','-d',os.environ.get('TF6_DISTRO','Ubuntu'),'--exec','docker','run','--rm','--network','none','-v',linux(out)+':/out:ro',IMAGE,
         '/opt/devkitpro/devkitA64/bin/aarch64-none-elf-nm','-C','--defined-only','/out/ps2run.elf']
     syms=subprocess.check_output(cmd).decode(errors='replace')
-    for marker in (b'TF6_SAVE',b'TF6_QUICK',b'thunder-force-vi.sav',b'[tf6-save] skipped',b'SAVE ERROR'):
+    require(b'[tf6-pad] vibration sent' in head and b'L3+R3 toggle' in head,'Missing controller support')
+    for sym in ('hidInitializeVibrationDevices','hidSendVibrationValues','tf6::feedback::ports'):
+        require(sym in syms,'Missing rumble symbol '+sym)
+    for marker in (b'TF6_SAVE',b'TF6_QUICK',b'thunder-force-vi.sav',b'[tf6-save] skipped',b'[tf6-save] autosaved',b'SAVE ERROR'):
         require(marker in head,'Missing save code '+str(marker))
-    require(b'[tf6] R8.0 FPS=' in head and b'tf6-present.csv' in head and b'.tf6-prev' in head,'Missing R7 changes')
-    require(head[nacp+0x3060:nacp+0x3070].rstrip(b'\0')==b'0.8.0','Wrong version')
+    require(b'[tf6] R8.7 FPS=' in head and b'tf6-present.csv' in head and b'.tf6-prev' in head,'Missing R7 changes')
+    require(head[nacp+0x3060:nacp+0x3070].rstrip(b'\0')==b'0.8.7','Wrong version')
     require(all(k in head for k in [b'BEND.SFD',b'NEND.SFD',b'STAFF.SFD',b'GEND03.SFD',
         b'TF6_ORIGINAL_FMV',b'I bear the name of Orn Faust.',b'[tf6] English film']),'No English film patch')
     if backend=='dk3d':
@@ -119,9 +144,7 @@ def audit(out):
 if __name__=='__main__':
     if len(sys.argv)>1:
         for name in sys.argv[1:]:
-            require(name in ('r80-final-nvk','r80-final-deko'),'Unexpected build name')
+            require(name in ('r87-nvk','r87-deko'),'Unexpected build name')
             audit(ART/name)
     else:
-        generated=audit(ART/'r80-final-deko')
-        if (ART/'r80-final-nvk/manifest.json').exists():
-            require(audit(ART/'r80-final-nvk')==generated,'Different AOT inputs')
+        audit(ART/'r87-deko')

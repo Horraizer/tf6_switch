@@ -1,5 +1,6 @@
 #pragma once
 #include "ps2/system.hpp"
+#include "ps2/snapshot.hpp"
 #include "ps2/memory.hpp"
 #include "ps2/os.hpp"
 #include "ps2/tf6_meter.hpp"
@@ -109,15 +110,51 @@ inline bool valid(const ps2::Cpu &c,const Bytes &data) {
     std::memcpy(ps2::g_ram+buffer,data.data(),size);
     return ps2::ld32(buffer)==size && call(c,gen::f_001E3460,0x1e1c44,true);
 }
-inline bool store(const ps2::Cpu &c) {
+inline bool store(const ps2::Cpu &c, const char *checkpoint=nullptr) {
     if (blocked || !ready) return false;
     if (!call(c,gen::f_001E3170,0x1e1cf8)) return false;
     const Bytes data(ps2::g_ram+buffer,ps2::g_ram+buffer+size);
     if (!valid(c,data)) return fail("game rejected packed data");
+    // Both records passed the original validator. The writer randomizes
+    // its last four bytes, so identical payloads should not rotate backups.
+    if (checkpoint && current.size()==size && !std::memcmp(current.data(),data.data(),size-4)) {
+        std::fprintf(stderr,"[tf6-save] unchanged %s\n",checkpoint);
+        return true;
+    }
     if (!commit(data)) return false;
+    if (checkpoint) {
+        std::fprintf(stderr,"[tf6-save] autosaved %s frame=%llu bytes=%u\n",checkpoint,
+                     static_cast<unsigned long long>(ps2::frame_count()),size);
+        return true;
+    }
     ps2::st16(0x3273c8,0);
     std::fprintf(stderr,"[tf6-save] saved %u bytes\n",size);
     return true;
+}
+// The PS2 menu only requests a save explicitly or after ranking.
+// Also commit completed edits and stage results at transitions. No I/O
+// during ordinary frames. Preserve the game's scratch buffer and flags.
+inline void checkpoint(const ps2::Cpu &c, const char *reason) {
+    if (!ready || blocked || ps2::snapshot::speculating() || !ps2::ld32(0x327194)) return;
+    const Bytes scratch(ps2::g_ram+buffer,ps2::g_ram+buffer+size);
+    // The game writer consumes four draws from the game RNG. Extra
+    // checkpoints must not advance the simulation's random sequence.
+    constexpr unsigned rng=0x2a0000-16944;
+    const auto a=ps2::ld32(rng), b=ps2::ld32(rng+8);
+    store(c,reason);
+    ps2::st32(rng,a);
+    ps2::st32(rng+8,b);
+    std::memcpy(ps2::g_ram+buffer,scratch.data(),size);
+}
+inline void menu(const ps2::Cpu &c, unsigned from, unsigned to) {
+    // Game, button, sound and save options returning to the main menu.
+    if (from>=4 && from<=7 && to==3) checkpoint(c,"options");
+}
+inline void scene(const ps2::Cpu &c, unsigned from, unsigned to) {
+    // Leave title and attract mode alone. Only save at gameplay boundaries.
+    if (((from==5 || from==6) && (to==6 || to==7 || to==8 || to==9 || to==11)) ||
+        ((from==7 || from==8 || from==9 || from==10) && to==3))
+        checkpoint(c,"progress");
 }
 inline bool load(const ps2::Cpu &c,bool boot) {
     Bytes data;
@@ -153,6 +190,7 @@ inline bool load(const ps2::Cpu &c,bool boot) {
     if (!call(c,gen::f_001E2E00,0x1e5cb4)) return false;
     ps2::st16(0x3273c8,0);
     ready=true;
+    std::fprintf(stderr,"[tf6-save] auto=%u\n",ps2::ld32(0x327194));
     std::fprintf(stderr,"[tf6-save] loaded %s %u bytes\n",origin,size);
     if (std::strcmp(origin,"legacy")==0 || std::strcmp(origin,"backup")==0) {
         current.clear();

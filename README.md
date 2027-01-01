@@ -1,58 +1,57 @@
 # Thunder Force VI for Nintendo Switch
 
-[Build guide](docs/BUILD.md) | [How it works](docs/DEVELOPMENT.md) | [R80 notes](docs/R80.md)
+[Windows build guide](docs/BUILD.md) | [R87 changes](docs/R87.md) | [Development and tests](docs/DEVELOPMENT.md)
 
-An experimental homebrew port of the Japanese PS2 release of **Thunder Force VI**.
-The build translates the game locally into C++ and runs the Switch renderer
-through **deko3d**. It still uses the PS2 runtime for hardware services.
+This experimental homebrew port translates your own Japanese PS2 disc
+image into a Switch build. It uses deko3d for rendering and retains PS2
+runtime services for graphics, audio, input and timing.
 
-**Source only.** Bring your own unmodified SLPM-55096 disc image.
-No ISO, game executable, generated game code, music, BIOS or NRO is distributed.
-This is an independent project, unaffiliated with Sega or Nintendo.
+**Source only.** You need an unmodified SLPM-55096 disc image. This
+repository contains no ISO, BIOS, game executable, generated game code,
+music or playable NRO. The project is unaffiliated with Sega or Nintendo.
 
-## Current build
+## What's in R87
 
-R80 reduces CPU work in matrix transforms, short memory transfers and
-IOP code tracking. The [release notes](docs/R80.md) describe the
-fallback paths and host test coverage.
+- Switch button icons in **BUTTON SETTING** and native vibration output.
+- The FPS meter starts hidden. Click both sticks together to toggle it.
+- Particle caching and specialized shaders for stable effects, with
+  edge smoothing and aspect correction enabled.
+- Direct saves, automatic checkpoints and optional memory card import.
+- English replacements for selected menus, reports and film text.
 
-| Feature | Default in 0.8.0 |
-| --- | --- |
-| Renderer | deko3d, edge smoothing, automatic aspect correction |
-| Performance | System clock settings, no frame skipping, FPS graph |
-| Boot | Straight to the title screen, opening sequence optional |
-| Saves | Direct .sav files with one-time memory card import |
-| Language | English replacements for selected menus, reports and film text |
+The default profile uses system clocks and does not skip frames. Sustained
+60 FPS at stock clocks remains a target. Switch frame times, controller
+feedback and the explosion effect still need hardware verification.
 
-60 FPS at stock clocks is the target. R80 has passed host comparisons and
-Switch build checks. Real console frame times still need verification.
-See [the test scope](docs/DEVELOPMENT.md#test-scope) for details.
+## Install and play
 
-## Install your own build
+1. [Build locally](docs/BUILD.md). Copy the contents of
+   `artifacts/r87-deko/package/` to the root of your SD card.
+2. Launch **Thunder Force VI NX** from hbmenu in Application Mode.
+3. Press **+** to start. Use the D-pad, **A** to confirm and **B** to
+   return. Change actions and toggle **VIBRATION** in **BUTTON SETTING**.
 
-1. Follow the [Windows build guide](docs/BUILD.md).
-2. Copy the contents of the generated `package` directory to the SD root.
-3. Use hbmenu in Application Mode. Select **Thunder Force VI NX**.
-   The executable path is `sdmc:/switch/ps22switch/thunder-force-vi/thunder-force-vi.nro`.
-4. Press **+** for Start. Use the D-pad to navigate. Press **L3 + R3**
-   together to toggle the FPS display.
+For an existing installation, back up the game folder first. Extract the
+small local update from `artifacts/update-r87/` at the SD root. Replace
+both the NRO and `launch.txt` to pick up the new FPS default.
+Keep the disc, boot file, saves and any forwarder targeting
+`sdmc:/switch/ps22switch/thunder-force-vi/thunder-force-vi.nro`.
 
-When updating, back up the game directory first. Replace only the NRO and
-`launch.txt`. Keep your original game data and saves. An existing forwarder
-targeting the path above can stay installed.
+## Saves
 
-## Saves and troubleshooting
+If you have an old card, leave `thunder-force-vi.ps2` next to the NRO for
+the first launch. The game can import it into `thunder-force-vi.sav`.
+The previous distinct save is kept as `.sav.bak`. The original card is
+left untouched in the normal profile.
 
-Keep `thunder-force-vi.ps2` next to the NRO on the first launch.
-The game checks the save and imports it into `thunder-force-vi.sav`.
-The card is left untouched. Subsequent saves update the new file only.
-The previous distinct save is retained as `.sav.bak`. A new profile
-starts with autosave enabled.
+Enable **AUTO SAVE** in **SAVE/LOAD** and return to the main menu to
+persist changes. With autosave off, save manually. Checkpoints preserve
+settings and progress recorded by the game. They do not resume a stage
+in progress.
 
-If **SAVE ERROR** appears, writes have been disabled for this run. Stop
-and copy the entire game folder before attempting recovery. Preserve the
-temporary file, backup and log. For a graphics issue, try the reference
-profile described in [the build guide](docs/BUILD.md#profiles).
+If **SAVE ERROR** appears, back up the entire folder including the log,
+temporary file and backup before recovery. For graphics troubleshooting,
+see [alternate profiles](docs/BUILD.md#profiles).
 
 ## Credits and license
 

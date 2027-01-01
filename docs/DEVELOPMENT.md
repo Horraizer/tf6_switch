@@ -22,6 +22,17 @@ recorded set of compiled functions. The runtime continues to handle the
 PS2 execution model, graphics, audio and device services. Direct saves
 reuse the game's original packing and validation routines.
 
+## R87 sources and local generation
+
+- `scripts/vu_order.py` verifies and orders locally compiled VU1 functions
+  so that file enumeration order cannot change the R87 code layout.
+- `scripts/buttons87.py` supplies the Switch button glyphs.
+- `scripts/iop82.py` and `scripts/tf6_iop.hpp` handle PCM fast paths.
+- `scripts/runtime.patch` includes the graphics changes, scheduler, FPS
+  controls and native vibration output. Apply it with scripts/adapt.py.
+- [R87 notes](R87.md) describe the changes since R80 and the boundaries
+  of the host tests.
+
 ## R80 CPU changes
 
 The adapter checks the translation before replacing known instruction
@@ -54,7 +65,7 @@ After applying the runtime patch, run the disc-free smoke test.
 py -3.12 -B scripts/smoke.py
 ```
 
-After preparing the Windows Vulkan build, run the host test in a fresh
+After the first build with the local IOP profile, run the host tests in a fresh
 output directory. It checks the mapping at different texture widths,
 transfer guards and per-block identity state against the general path.
 
@@ -62,11 +73,23 @@ transfer guards and per-block identity state against the general path.
 ninja -C upstream/switch/build/tf6-vk ps2runtime
 py -3.12 -B scripts/verify79.py r79-host
 py -3.12 -B scripts/verify80.py r80-host
+py -3.12 -B scripts/verify84.py r84-host
+clang++ -std=c++20 -Iupstream/switch/runtime/include -Iupstream/switch/host scripts/controller87_test.cpp -o artifacts/controller87.exe
+Remove-Item Env:TF6_FPS -ErrorAction SilentlyContinue
+.\artifacts\controller87.exe
+$env:TF6_FPS = '0'
+.\artifacts\controller87.exe
+$env:TF6_FPS = '1'
+.\artifacts\controller87.exe
+Remove-Item Env:TF6_FPS
 ```
 
 The second test compares copy and vector state with the runtime,
 including register updates, fallback behavior and preemption guards.
-Use a new output name for each run.
+The third checks IOP CPU and RAM traces with and without block execution.
+The controller test mocks the HID device calls and checks FPS defaults,
+the stick chord and vibration routing. Use fresh output names for the
+Python tests. Keep generated traces and sample inputs private.
 
 The 0.7.9 development check also compared three short private Windows
 Vulkan checkpoints with the new shader enabled and disabled. All 300
@@ -75,7 +98,7 @@ excluded. The Windows test uses SPIR-V. The Switch build embeds DKSH.
 
 ## Console profiling
 
-Use the measure79 profile for diagnostics. Copy ps2run.log before the
+Use the measure87 profile for diagnostics. Copy ps2run.log before the
 next run and inspect it locally.
 
 ```powershell
@@ -86,5 +109,5 @@ The page counters distinguish bytes converted during cache insertion
 from bytes uploaded to VRAM. Queue submission time is not frame time.
 Mixed passes use a separate label because multiple shaders can run
 within one measured pass. Diagnostic profiles themselves add CPU and
-GPU work. Compare perceived performance using quick79 and quick under
+GPU work. Compare perceived performance using play87 and fx85 under
 the same clock settings.

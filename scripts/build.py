@@ -1,7 +1,7 @@
 """Build locally. All outputs are private, per-run and outside version control."""
 from translate import ROOT, FORK, GAME, BOOT, ISO, ELF, translate, digest, checked, require, entries
 from pathlib import Path
-import save78, cpu80
+import save78, cpu80, iop82
 import argparse, json, hashlib, os, shutil, subprocess, sys, zipfile, struct, time
 
 SDK = '21ce635c10411bf243629df089cd76c1056e171ea0120c93c8c70b9acafa0353'
@@ -33,7 +33,7 @@ def sources(dest):
     with zipfile.ZipFile(dest,'a',compression=zipfile.ZIP_DEFLATED,compresslevel=1) as archive:
         for f in sorted(gen.iterdir()):
             if f.suffix in ('.hpp','.cpp','.h','.inc'):
-                data=cpu80.inject(f.name,save78.inject(f.name,f.read_bytes()))
+                data=iop82.inject(f.name,cpu80.inject(f.name,save78.inject(f.name,f.read_bytes())))
                 hs.update(f.name.encode('ascii')+b'\0'+data)
                 archive.writestr('generated/tf6/'+f.name,data)
         require(not (gen/save78.header.name).exists(),'Stale save header')
@@ -44,6 +44,10 @@ def sources(dest):
         data=cpu80.header.read_bytes()
         hs.update(b'tf6_cpu.hpp\0'+data)
         archive.writestr('generated/tf6/tf6_cpu.hpp',data)
+        require(not (gen/iop82.header.name).exists(),'Stale IOP header')
+        data=iop82.header.read_bytes()
+        hs.update(b'tf6_iop.hpp\0'+data)
+        archive.writestr('generated/tf6/tf6_iop.hpp',data)
     return sha,hs.hexdigest()
 
 def launch(profile):
@@ -84,7 +88,7 @@ def main():
     p.add_argument('--iso',type=Path,required=True)
     p.add_argument('--output',type=Path,required=True)
     p.add_argument('--backend',choices=['nvk','dk3d'],default='dk3d')
-    p.add_argument('--profile',choices=sorted(f.stem for f in (ROOT/'profiles').glob('*.ini')),default='quick79')
+    p.add_argument('--profile',choices=sorted(f.stem for f in (ROOT/'profiles').glob('*.ini')),default='play87')
     p.add_argument('--distro',default=os.environ.get('TF6_DISTRO','Ubuntu'))
     p.add_argument('--jobs',type=int,default=8)
     p.add_argument('--reuse',action='store_true',help='Use validated generated/tf6 from the current fork')
