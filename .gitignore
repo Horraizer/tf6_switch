@@ -25,3 +25,5 @@
 !/profiles/*.ini
 !/docs/
 !/docs/*.md
+!/scripts/runtime105.patch
+!/scripts/movie72_test.cpp

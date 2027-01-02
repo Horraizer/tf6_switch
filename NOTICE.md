@@ -8,7 +8,7 @@ LICENSE-MIT.txt and NOTICE.txt. The upstream files are retained with
 their original notices in the checkout created by the build guide.
 
 Credit for the SLPM-55096 X-FOV reference goes to Arapapa.
-The project includes English localization source and source code for
+The project includes English and Russian localization source and source code for
 applying it to a user-provided copy. It does not include retail textures,
 a disc image, generated game code, fonts, proprietary SDKs or recordings.
 

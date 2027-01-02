@@ -15,7 +15,7 @@ def shaders():
             checked(source,expected)
     entries_,arrays=parse_dksh_table(path)
     manifest=dict(re.findall(r'\{"([^"]+)",.*?"([a-f0-9]{64})"',(d/'deko/dksh_manifest.hpp').read_text()))
-    require(len(entries_)==len(manifest)==52,'DKSH count')
+    require(len(entries_)==len(manifest)==56,'DKSH count')
     for name,key in entries_:
         code=arrays[key]
         require(hashlib.sha256(struct.pack('<%dI'%len(code),*code)).hexdigest()==manifest[name],name)
@@ -23,7 +23,7 @@ def shaders():
             info=decode_program(code)
             spill=info['local_pos'] or info['local_neg'] if info['stage']=='Comp' else info['scratch_bytes']
             require(not spill,'Spill '+name)
-    print('Checked shader source digests and all 52 embedded DKSH payloads')
+    print('Checked shader source digests and all 56 embedded DKSH payloads')
 
 def audit(out):
     shaders()
@@ -59,26 +59,48 @@ def audit(out):
         require(b'goto L_001D7D00;' in unit and b'L_001D7D00:' in unit and
                 unit==(FORK/'generated/tf6/unit_0035.cpp').read_bytes(),'Missing stage 5 callback')
         atlas=source.read('generated/tf6/tf6_en.hpp')
+        require(atlas==(FORK/'generated/tf6/tf6_en.hpp').read_bytes() and b'const bool fill = token' in atlas,'Atlas decoder')
+        require(b'first_voice(' in source.read('generated/tf6/tf6_iop.cpp') and b'narrow_voice(' in source.read('generated/tf6/tf6_iop.cpp'),'PCM conversion')
+        for unit in ('gs/gif','gs/gs','gs/gpu/gpu','system','dmac','vif','ipu/ipu','iop/sio2','iop/cdvdfsv','iop/sif','disc_folder'):
+            path='runtime/src/'+unit+'.cpp'
+            require(source.read(path)==(FORK/path).read_bytes(),path)
+            require(path[:-4]+'.o' in (out/'cross.log').read_text(errors='replace'),'Object '+path)
+        require(source.read('runtime/src/vif.hpp')==(FORK/'runtime/src/vif.hpp').read_bytes(),'VIF header')
+        require(b'vif::transfer_pair(tagp, qwc)' in source.read('runtime/src/dmac.cpp'),'Inline VIF transfers')
+        for part in ('gs/gif.hpp','gs/gs.hpp'):
+            path='runtime/src/'+part
+            require(source.read(path)==(FORK/path).read_bytes(),'Strip headers '+part)
+        for part in ('hw.wgsl','deko/dksh_table.cpp','deko/dksh_manifest.hpp','deko/tf6_hires.wgsl','deko/wgpu_deko.cpp'):
+            path='runtime/src/gs/gpu/'+part
+            require(source.read(path)==(FORK/path).read_bytes(),'FX source '+part)
+        require(b'vif::consume_pair' in source.read('runtime/src/system.cpp'),'VU worker dispatch')
+        require(b'write_strip_tail' in source.read('runtime/src/gs/gif.cpp'),'GIF tail dispatch')
         require(b'_BOSS_E' not in atlas and b'GAME_BOSS_B' not in atlas,'Unexpected emblem override')
     require('generated/tf6/unit_0035.o' in (out/'cross.log').read_text(errors='replace'),'Missing stage 5 compile')
     pinned=git('rev-parse','HEAD')
     require(data['fork']==pinned,'Wrong revision')
-    expected='play88'
-    require(launch('play88')==launch('play87')+'TF6_PALETTES=1\n','R90 defaults')
-    require(launch('play87')==launch('fx86').replace('TF6_FPS=1','TF6_FPS=0'),'R87 defaults')
-    require(launch('fx86')==launch('fx85')+'TF6_PARTICLES=1\nTF6_EFFECT_SHADER=1\n','R86 flags')
-    require(launch('fx85')==launch('quick79')+'TF6_FX=1\n','Unexpected FX base')
+    require(backend=='dk3d','Release requires deko3d')
+    expected={'v1-deko':'play97','v1-ships':'play101'}.get(out.name)
+    require(expected is not None,'Use artifacts/v1-deko or artifacts/v1-ships')
     require(data['cross_exit']==0 and data['profile']==expected,'Unexpected build profile')
     pkg=out/'package/switch/ps22switch'/TITLE
-    require(data['files'][(pkg/'disc.iso').relative_to(out).as_posix()]==ISO,'Unexpected disc')
+    from assets91 import verify
+    require(not (pkg/'disc.iso').exists(),'Unexpected image')
+    verify(pkg/'assets')
     for f,file_sha in data['files'].items():
         checked(out/f,file_sha)
     require((pkg/'launch.txt').read_bytes()==launch(data['profile']).encode('ascii'),'Launch mismatch')
-    checked(pkg/'disc'/BOOT,ELF)
+    checked(pkg/'assets'/BOOT,ELF)
     head=(pkg/(TITLE+'.nro')).read_bytes()
+    require(b'TF6_VIF_PAIR' in head and 'TF6_VIF_PAIR=1' in launch(expected).splitlines(),'VIF pairing')
+    for name in ('TF6_VIF_LIST','TF6_STRIPS','TF6_ADD','TF6_FOG','TF6_HULL','TF6_HIRES'):
+        require(name.encode('ascii') in head and name+'=1' in launch(expected).splitlines(),name)
+    require(b'TF6_ASSETS' in head and b'[tf6] resident assets=' in head,'Missing resident asset path')
     require(all(x in head for x in (b'TF6_PALETTES',b'tf6-language.txt',b'[tf6-cue]',b'[tf6] Russian film',b'BOOT_FONT_01',b'STAGE06_START_F6',b'TITLE_MENU_2')),'R90 locale/cues/palette path')
-    require(all(v in head for v in (b'TF6_PARTICLES\0',b'TF6_EFFECT_SHADER\0',b'[tf6] particle cache=',b'hw_fs_dec_opaque')), 'Missing effects')
-    require(b'TF6_FX\0' in head and b'[tf6-fx] direct 32x32' in head,'Missing direct FX path')
+    if expected in ('fx86','play97','play101'):
+        require(all(v in head for v in (b'TF6_PARTICLES\0',b'TF6_EFFECT_SHADER\0',b'[tf6] particle cache=',b'hw_fs_dec_opaque')), 'Missing effects')
+    if expected in ('fx85','fx86','play97','play101'):
+        require(b'TF6_FX\0' in head and b'[tf6-fx] direct 32x32' in head,'Missing direct FX path')
     start=struct.unpack_from('<I',head,24)[0]
     require(head[16:20]==b'NRO0' and head[start:start+4]==b'ASET','Bad header')
     nacp=start+struct.unpack_from('<Q',head,start+24)[0]
@@ -95,12 +117,34 @@ def audit(out):
         '/opt/devkitpro/devkitA64/bin/aarch64-none-elf-nm','-C','--defined-only','/out/ps2run.elf']
     syms=subprocess.check_output(cmd).decode(errors='replace')
     require(b'[tf6-pad] vibration sent' in head and b'L3+R3 toggle' in head,'Missing controller support')
+    for sym in ('ps2::vif::consume_pair(', 'ps2::vif::transfer_pair(', 'ps2::gs::write_strip_tail('):
+        require(sym in syms,'Missing VIF/GIF symbol '+sym)
     for sym in ('hidInitializeVibrationDevices','hidSendVibrationValues','tf6::feedback::ports'):
         require(sym in syms,'Missing rumble symbol '+sym)
     for marker in (b'TF6_SAVE',b'TF6_QUICK',b'thunder-force-vi.sav',b'[tf6-save] skipped',b'[tf6-save] autosaved',b'SAVE ERROR'):
         require(marker in head,'Missing save code '+str(marker))
-    require(b'[tf6] R9.0 FPS=' in head and b'tf6-present.csv' in head and b'.tf6-prev' in head,'Missing R7 changes')
-    require(head[nacp+0x3060:nacp+0x3070].rstrip(b'\0')==b'0.9.0','Wrong version')
+    if expected=='play101':
+        require(all(x in head for x in (b'TF6_SHIPS',b'tf6-ships.bin',b'Ship gallery',b'[tf6-ships] atlas',b'[tf6-ships] %s %u:')), 'Missing ship code')
+        require('TF6_SHIPS=1' in launch(expected).splitlines(),'Ship flag')
+        checked(pkg/'tf6-ships.bin',digest(ART/'r101-dev/tf6-ships.bin'))
+    version='1.0.0-rc1'
+    require(all(x in head for x in (b'[tf6-lang] active=',b'[tf6-lang] refreshed',b'LANGUAGE')) and
+            b'LANG (REBOOT)' not in head,'Missing live language switch')
+    for sym in ('ps2::gs::refresh_page(', 'ps2::gs::gpu::menu_page(', 'ps2::gs::watch_page('):
+        require(sym in syms,sym)
+    require(f'[tf6] R{version} FPS='.encode() in head and b'tf6-present.csv' in head and b'.tf6-prev' in head,'Missing R7 changes')
+    require(head[nacp+0x3060:nacp+0x3070].rstrip(b'\0')==version.encode(),'Wrong version')
+    require(not any(k in head for k in (b'tf6-voice.txt',b'[tf6-voice]',b'.SFD.ru')), 'Unexpected voice selector')
+    with zipfile.ZipFile(out/'source.zip') as source:
+        for file in ('runtime/src/disc_folder.cpp','runtime/include/ps2/tf6_locale.hpp','generated/tf6/tf6_en.hpp'):
+            body=source.read(file)
+            require(not any(k in body for k in (b'tf6-voice',b'voice_ru(',b'"VOICE"',b'".ru"')),file)
+        require(b'id<=6' in source.read('runtime/src/gs/gpu/gpu.cpp'),'Stage-only captions')
+    require(b'This is Major Carol T. Mars.' in head and b'Ensign Carol' not in head,'Carol rank')
+    with zipfile.ZipFile(out/'source.zip') as source:
+        for name in ('dialogue','film','text'):
+            path=f'runtime/include/ps2/tf6_{name}.hpp'
+            require(source.read(path)==(FORK/path).read_bytes(),path)
     require(all(k in head for k in [b'BEND.SFD',b'NEND.SFD',b'STAFF.SFD',b'GEND03.SFD',
         b'TF6_ORIGINAL_FMV',b'I bear the name of Orn Faust.',b'[tf6] English film']),'No English film patch')
     if backend=='dk3d':
@@ -111,9 +155,10 @@ def audit(out):
                 b'[tf6] scan sampled=' in head and b'TF6_SCAN' in head,'Missing scanout support')
         from check_dksh_spills import parse_dksh_table,decode_program
         modules,words=parse_dksh_table(FORK/'runtime/src/gs/gpu/deko/dksh_table.cpp')
+        require(b'[tf6] 2x hull resolve' in head,'Missing hull scanout')
         require(b'TF6_AA' in head and b'[tf6] direct edge AA ready' in head,'Missing AA switch')
         require(b'TF6_ASPECT' in head and b'[tf6] aspect=' in head,'No aspect configuration')
-        for name in ('fs_tf6_scan','fs_tf6_aa','fs_tf6_flat','tf6_pages'):
+        for name in ('fs_tf6_scan','fs_tf6_aa','fs_tf6_flat','tf6_pages','hw_fs_tf6_add','hw_fs_tf6_fog','hw_fs_tf6_hull','fs_tf6_hires'):
             code=words[dict(modules)[name]]
             binary=struct.pack('<%dI'%len(code),*code)
             require(name.encode() in head and binary in head and (name=='tf6_pages' or not decode_program(code)['scratch_bytes']),
@@ -146,9 +191,6 @@ def audit(out):
     return data['generated_sha256']
 
 if __name__=='__main__':
-    if len(sys.argv)>1:
-        for name in sys.argv[1:]:
-            require(name in ('r90-nvk','r90-deko'),'Unexpected build name')
-            audit(ART/name)
-    else:
-        audit(ART/'r90-deko')
+    for name in sys.argv[1:] or ['v1-deko']:
+        require(name in ('v1-deko','v1-ships'),'Unexpected build name')
+        audit(ART/name)

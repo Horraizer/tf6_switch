@@ -1,55 +1,60 @@
-"""Build a small SD update. Include no disc or virtual card."""
-from build import *
+"""Create and re-read private SD bundles. Do not upload these files."""
+import argparse
+import hashlib
+import zipfile
+from build import ART, TITLE, digest, launch, require
 from audit import audit
 
-DEST=ART/'update-r90'
-REL=Path('switch/ps22switch')/TITLE
-FILES=(TITLE+'.nro','launch.txt')
-
-def verify_update(archive,source):
-    wanted={(REL/name).as_posix():digest(source/name) for name in FILES}
-    with zipfile.ZipFile(archive) as z:
-        require(z.testzip() is None and sorted(z.namelist())==sorted(wanted),'Unexpected SD update contents')
-        for name,sha in wanted.items():
-            require(hashlib.sha256(z.read(name)).hexdigest()==sha,'Damaged update')
-    return digest(archive)
-
-def make(kind):
-    out=ART/('r90-'+kind)
-    meta=json.loads((out/'manifest.json').read_text())
-    require(meta['backend']==('dk3d' if kind=='deko' else 'nvk'),'Wrong GPU')
+def package(ships):
+    out = ART / ('v1-ships' if ships else 'v1-deko')
     audit(out)
-    pkg=out/'package'/REL
-    DEST.mkdir(exist_ok=True)
-    archive=DEST/('TF6-r90-'+('deko3d' if kind=='deko' else 'nvk')+'-update.zip')
-    if not archive.exists():
-        with zipfile.ZipFile(archive,'x',zipfile.ZIP_DEFLATED,compresslevel=3) as z:
-            for name in FILES:
-                z.write(pkg/name,(REL/name).as_posix())
-    print('Verified update',archive.name,verify_update(archive,pkg),flush=True)
-    evidence=DEST/'builds'/kind
-    evidence.mkdir(parents=True,exist_ok=True)
-    for name in ('manifest.json','ps2run.elf'):
-        if not (evidence/name).exists():
-            shutil.copyfile(out/name,evidence/name)
-        checked(evidence/name,digest(out/name))
-    profiles={name:launch(name) for name in
-              ('play88','play87','particles86','fx85','quick79','intro79','quick','measure84','light79','gpu79','resident')}
-    profiles['measure90']=launch('measure84')+'TF6_FX=1\nTF6_PARTICLES=1\nTF6_EFFECT_SHADER=1\nTF6_PALETTES=1\n'
-    for profile,settings in profiles.items():
-        dest=DEST/'profiles'/profile/'launch.txt'
-        dest.parent.mkdir(parents=True,exist_ok=True)
-        content=settings.encode('ascii')
-        if not dest.exists():
-            dest.write_bytes(content)
-        require(dest.read_bytes()==content,'Profile mismatch')
-    return meta['generated_sha256']
+    folder = out / 'package'
+    rel = 'switch/ps22switch/' + TITLE + '/'
+    base = folder / rel
+    nro = rel + TITLE + '.nro'
+    config = rel + 'launch.txt'
+    update = [nro, config]
+    if ships:
+        update.append(rel + 'tf6-ships.bin')
+    files = {p.relative_to(folder).as_posix(): digest(p)
+             for p in sorted(folder.rglob('*')) if p.is_file()}
+    require(len(files) == 89 + int(ships), 'Unexpected number of files')
+    require(all(n.isascii() and (n in update or n.startswith(rel+'assets/'))
+                and not n.lower().endswith(('.iso','.log','.sav','.bak','.ps2','.ru','.state'))
+                for n in files), 'Unexpected file')
+    require(files[nro] == digest(out/'ps2run.nro'), 'Wrong NRO')
+    normal = 'play101' if ships else 'play97'
+    require((base/'launch.txt').read_bytes() == launch(normal).encode('ascii'), 'Wrong launch profile')
+    for flag in ('PS2_CPU_MHZ=0','PS2_GPU_MHZ=0','PS2_MEM_MHZ=0','TF6_FPS=0',
+                 'TF6_AA=1','PS2_PRESENT_SKIP=0','TF6_ASSETS=1','TF6_SAVE=1'):
+        require(flag in launch(normal).splitlines(), flag)
+    dest = out / 'private'
+    dest.mkdir(exist_ok=True)
+    for label, profile in [('normal',normal), ('diagnostics','measure101' if ships else 'measure97'),
+                           ('original','play97')]:
+        path = dest / label / 'launch.txt'
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(launch(profile).encode('ascii'))
+    bundles = [('SD',list(files)), ('update',update)]
+    if ships:
+        bundles.append(('from-r101',[nro]))
+    sums = []
+    for label, names in bundles:
+        archive = dest / ('TF6-1.0.0-rc1-' + label + '.zip')
+        if not archive.exists():
+            with zipfile.ZipFile(archive,'x',zipfile.ZIP_DEFLATED,compresslevel=1) as z:
+                for name in names:
+                    z.write(folder/name,name)
+        with zipfile.ZipFile(archive) as z:
+            require(sorted(z.namelist()) == sorted(names),'Wrong archive layout')
+            for name in names:
+                with z.open(name) as src:
+                    require(hashlib.file_digest(src,'sha256').hexdigest() == files[name],name)
+        sums.append(digest(archive)+'  '+archive.name)
+        print('PASS',label,len(names),archive.stat().st_size,flush=True)
+    (dest/'SHA256.txt').write_bytes(('\n'.join(sums)+'\n').encode('ascii'))
 
-if __name__=='__main__':
-    ap=argparse.ArgumentParser()
-    ap.add_argument('kind',choices=['deko','nvk','both'])
-    kind=ap.parse_args().kind
-    if kind=='both':
-        require(make('deko')==make('nvk'),'Different generated sources')
-    else:
-        make(kind)
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--ships',action='store_true',help='Verify v1-ships with the optional local pack')
+    package(parser.parse_args().ships)

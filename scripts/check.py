@@ -15,7 +15,8 @@ print('ASCII paths OK')
 for profile in (ROOT/'profiles').glob('*.ini'):
     x=launch(profile.stem)
     card=[] if 'TF6_SAVE=1' in x.splitlines() else ['--memcard',TITLE+'.ps2']
-    require(x.splitlines()[:4+len(card)]==['disc/'+BOOT,'--disc','disc.iso',*card,'--widescreen'],'Bad arguments')
+    inputs=['assets/'+BOOT,'--disc','assets/disc_manifest.tsv'] if profile.stem in ('play91','measure92','play93','measure93','play94','measure94','play95','measure95','play96','measure96','play97','measure97','play101','measure101') else ['disc/'+BOOT,'--disc','disc.iso']
+    require(x.splitlines()[:4+len(card)]==[*inputs,*card,'--widescreen'],'Bad arguments')
     require(x.splitlines().count('--memcard')==int(bool(card)),'Card driver')
     require('PS2_CLOCK_FORCE' not in x and x.splitlines().count('--widescreen')==1,'Bad profile')
 require(launch('intro')==launch('resident').replace('--memcard\n'+TITLE+'.ps2\n','')+'TF6_SAVE=1\n','Native save profile')
@@ -25,7 +26,21 @@ require(launch('fx85')==launch('quick79')+'TF6_FX=1\n','Direct FX')
 require(launch('particles86')==launch('fx85')+'TF6_PARTICLES=1\n','Particle FX')
 require(launch('fx86')==launch('particles86')+'TF6_EFFECT_SHADER=1\n','Stable FX')
 require(launch('play87')==launch('fx86').replace('TF6_FPS=1','TF6_FPS=0'),'Hidden FPS at startup')
+require(launch('play91').splitlines()[3:]==launch('play88').splitlines()[3:]+['TF6_ASSETS=1','PS2_DEKO3D_TRACE=0'],'Asset settings')
 require(launch('play88')==launch('play87')+'TF6_PALETTES=1\n','Palette retention')
+require(launch('measure92')==launch('play91')+'PS2_WAIT_STATS=1\nPS2_VU_COUNT=1\nPS2_DEKO_TIME=1\nPS2_GS_HW_STATS=1\nPS2_IOP_LOAD=1\n','Diagnostic settings')
+for current,old in [('play93','play91'),('measure93','measure92')]:
+    require(launch(current)==launch(old)+'TF6_VIF_PAIR=1\n','VIF batching')
+for current,old in [('play94','play93'),('measure94','measure93')]:
+    require(launch(current)==launch(old)+'TF6_VIF_LIST=1\nTF6_STRIPS=1\n','VIF and GIF shortcuts')
+for current,old in [('play95','play94'),('measure95','measure94')]:
+    require(launch(current)==launch(old)+'TF6_ADD=1\nTF6_FOG=1\n','FX shortcuts')
+for current,old in [('play96','play95'),('measure96','measure95')]:
+    require(launch(current)==launch(old)+'TF6_HULL=1\n','Player hull settings')
+for current,old in [('play97','play96'),('measure97','measure96')]:
+    require(launch(current)==launch(old)+'TF6_HIRES=1\n','2x player window')
+for current,old in [('play101','play97'),('measure101','measure97')]:
+    require(launch(current)==launch(old)+'TF6_SHIPS=1\n','Ship settings')
 print('Launch profiles OK')
 rows=[dict(us=i*16666,frame=i,manual='0') for i in range(1800)]
 rows[701]['manual']='1'
@@ -38,7 +53,7 @@ s=stats(test,60)
 require(s['estimated_extra_periods']==2 and s['worst_after_frame']==1,'Three periods')
 require(len(windows(test,60))==1,'Automatic capture')
 print('Trace tests OK')
-require(git('rev-parse','HEAD^{tree}')=='81e9319adb302731d57ccb3b6ac7b5110c6b281d','Wrong fork tree')
+require(git('rev-parse','HEAD^{tree}')=='a1dba9b22f6b9c330930cce12e50816acb27c6e0','Wrong fork tree')
 targets=entries(GAME/'disc'/BOOT)
 require(len(targets)==70 and 0x1d7d00 in targets,'Bad constructor or callback entries')
 require((ROOT/'scripts/reports.txt').read_text().count('\n#\n')==14, 'Report count')

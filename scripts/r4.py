@@ -103,7 +103,7 @@ def patch_texture(name,raw,russian=False):
             caption(p,(x,y,width,14),t,255,None,14,True,0)
     elif name=='GAME_SIGNAL_DANGER':
         caption(p,(4,38,148,27),'\u0421\u0415\u0420\u0414\u0426\u0415 \u0421\u0422\u0420\u0410\u0416\u0410',14,15,19,True)
-        caption(p,(85,204,167,22),'\u041e\u041f\u0415\u0420\u0410\u0426\u0418\u042f 3',14,15,20,True)
+        caption(p,(85,204,167,22),'\u0411\u041e\u0415\u0412\u0410\u042f \u041e\u041f\u0415\u0420\u0410\u0426\u0418\u042f',14,15,20,True)
 
         for y,height,txt in [(80,21,'\u0412\u0420\u0410\u0413'),(101,21,'\u041f\u0420\u0418\u0411\u041b\u0418\u0416\u0410\u0415\u0422\u0421\u042f'),(122,29,'\u0422\u0420\u0415\u0412\u041e\u0413\u0410'),(151,24,'\u0421\u0418\u0413\u041d\u0410\u041b \u041e\u0420\u041d')]:
             caption(p,(5,y,246,height),txt,14,15,height,True,0)
@@ -151,10 +151,10 @@ def patch_texture(name,raw,russian=False):
         caption(p,(1,116,155,36),'\u0412\u042b\u0421\u0428\u0418\u0419 \u041a\u041b\u0410\u0421\u0421 \u0412\u0410\u0421\u0422\u0418\u041b\u042f',252,166,12,True)
     elif name=='GAME_START_D':
         p.paste(0,(0,0,w,h))
-        for a,b,t in [(0,52,'\u041e\u041f\u0415\u0420\u0410\u0426\u0418\u042f 3'),(57,19,'\u0424\u0415\u041d\u0418\u041a\u0421 \u0418 \u041e\u0422\u0420\u042f\u0414 \u0422\u0410\u041d\u0414\u0415\u0420 \u0424\u041e\u0420\u0421'),(76,20,'\u0411\u041e\u0415\u0412\u041e\u0419 \u041c\u041e\u0414\u0423\u041b\u042c \u0412\u0410\u0421\u0422\u0418\u041b\u042f')]:
+        for a,b,t in [(0,52,'\u0411\u041e\u0415\u0412\u0410\u042f \u041e\u041f\u0415\u0420\u0410\u0426\u0418\u042f'),(57,19,'\u0424\u0415\u041d\u0418\u041a\u0421 \u0418 \u041e\u0422\u0420\u042f\u0414 \u0422\u0410\u041d\u0414\u0415\u0420 \u0424\u041e\u0420\u0421'),(76,20,'\u0411\u041e\u0415\u0412\u041e\u0419 \u041c\u041e\u0414\u0423\u041b\u042c \u0412\u0410\u0421\u0422\u0418\u041b\u042f')]:
             caption(p,(4,a,w-12,b),t,255,None,b,True,126)
     elif name=='GAME_CLEAR_2':
-        caption(p,(47,66,310,23),'\u0421\u0415\u0420\u0414\u0426\u0415 \u0421\u0422\u0420\u0410\u0416\u0410   \u041e\u041f\u0415\u0420\u0410\u0426\u0418\u042f 3',255,153,22,True,0)
+        caption(p,(47,66,310,23),'\u0421\u0415\u0420\u0414\u0426\u0415 \u0421\u0422\u0420\u0410\u0416\u0410   \u0411\u041e\u0415\u0412\u0410\u042f \u041e\u041f\u0415\u0420\u0410\u0426\u0418\u042f',255,153,22,True,0)
     elif name=='GAME_CLEAR_1':
         if russian:
             caption(p,(240,3,335,30),'\u042d\u0422\u0410\u041f \u041f\u0420\u041e\u0419\u0414\u0415\u041d',255,46,29,True,0)
@@ -210,24 +210,41 @@ def patch_texture(name,raw,russian=False):
     return new
 
 def pack(old,new):
-    # Byte runs with a skip count. Tests reconstruct the full plane before emitting.
-    pos=0
+    # Coalesce adjacent edits into literal spans for direct native copies.
+    # Only the selected original page is patched, after its full hash check.
+    changes=bytes(a!=b for a,b in zip(old,new))
     out=bytearray()
-    for m in re.finditer(rb'(.)\1{0,254}',new,re.DOTALL):
-        a,b=m.span()
-        if old[a:b]==new[a:b]:continue
+    pos=0
+    def emit(a,b,fill):
+        nonlocal pos
         while a-pos>65535:
-            out+=struct.pack('<HBB',65535,0,0)
+            out.extend(struct.pack('<HH',65535,0))
             pos+=65535
-        out+=struct.pack('<HBB',a-pos,b-a,new[a])
-        pos=b
+        while a<b:
+            n=min(32767,b-a)
+            out.extend(struct.pack('<HH',a-pos,n|(32768 if fill else 0)))
+            out.extend(new[a:a+(1 if fill else n)])
+            a+=n
+            pos=a
+    for gap in re.finditer(rb'\x01(?:\x00{0,11}\x01)*',changes):
+        a,b=gap.span()
+        for m in re.finditer(rb'(.)\1{19,}',new[a:b],re.DOTALL):
+            start,end=gap.start()+m.start(),gap.start()+m.end()
+            emit(a,start,False)
+            emit(start,end,True)
+            a=end
+        emit(a,b,False)
     test=bytearray(old)
-    j=0
-    for skip,count,value in struct.iter_unpack('<HBB',out):
-        j+=skip
-        test[j:j+count]=bytes([value])*count
-        j+=count
-    require(bytes(test)==new,'Bad encoded texture')
+    i=pos=0
+    while i<len(out):
+        skip,token=struct.unpack_from('<HH',out,i)
+        a=pos+skip
+        n=token&32767
+        i+=4
+        test[a:a+n]=bytes([out[i]])*n if token&32768 else out[i:i+n]
+        i+=1 if token&32768 else n
+        pos=a+n
+    require(i==len(out) and bytes(test)==new,'Bad encoded texture')
     return out
 def english():
     selected=[]
@@ -254,7 +271,7 @@ def english():
     require(len({(r[0],r[1],r[-1]) for r in selected})==len(selected),'Identification collision')
     print('EN/RU',len(selected),'pages',len(payload),'packed bytes')
     path=gen/'tf6_en.hpp'
-    body=ru88.menu((GAME/'disc'/BOOT).read_bytes())+['#pragma once','#include "ps2/memory.hpp"','#include <cstdlib>','#include <cstdio>','#include <cstring>',
+    body=ru88.menu((GAME/'disc'/BOOT).read_bytes())+['#pragma once','#include "ps2/memory.hpp"','#include <cstdlib>','#include <cstdio>','#include <cstring>','#include <vector>','#include <algorithm>',
           'namespace tf6_en {','struct Page { unsigned size, hash, begin, end; const char *name; unsigned language; };',
           'static const Page pages[] = {']
     body+=['    {%du,0x%08xu,%du,%du,"%s",%du},'%p for p in selected]

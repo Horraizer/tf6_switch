@@ -1,4 +1,4 @@
-"""Accelerate two integer PCM loops in the private, pinned IOP translation."""
+"""Accelerate integer PCM loops in the private, pinned IOP translation."""
 import hashlib,re
 from pathlib import Path
 header=Path(__file__).with_name('tf6_iop.hpp')
@@ -57,4 +57,26 @@ def inject(name,data):
                     if s.count(label)!=1:raise ValueError('Missing PCM section')
                     s=s.replace(label,label+prefix)
         groups[group]=s.replace(key,key+code)
+    # R92: fuse two additional ADX paths only after every original code
+    # check passes. Publish code marks only after the fast path succeeds.
+    for entry,stop,cost,call,tail in [
+        (46,50,198,'first_voice(r,ram,hi,lo,code_lines)',
+         'if (r[8]) goto V_46; base+=792u; ctx->budget=budget; ctx->next=base; ctx->after=base+4u; return 0;'),
+        (68,96,97,'narrow_voice(r,ram,code_lines)',
+         'base+=0x264u; ctx->budget=budget; ctx->next=base; ctx->after=base+4u; return 0;')]:
+        s=groups[1]
+        checks=[]
+        marks=[]
+        for idx in range(entry+1,stop):
+            guard=s.split(f'\nV_{idx}:\n')[1].split(f'  goto L_{idx};')[0]
+            check=re.search(r'check_words\(ram \+ 0x[0-9A-F]+u, kWords_\d+, \d+u\)',guard)[0]
+            mask=re.search(r'code_lines\[\d+\] \|= 0x[0-9A-F]+ull;',guard)[0]
+            checks.append(f'(g_valid_epoch[{idx}]==cur_epoch || {check})')
+            marks.append(f'    {mask} g_valid_epoch[{idx}]=cur_epoch;')
+        key=f'\nL_{entry}:\n'
+        if s.count(key)!=1:raise ValueError('Missing ADX conversion')
+        code=f'  if (budget>={cost} && !watching &&\n      '+' &&\n      '.join(checks)
+        code+=f' &&\n      tf6::pcm::{call}) {{\n'+'\n'.join(marks)
+        code+=f'\n    budget-={cost};\n    {tail}\n  }}\n'
+        groups[1]=s.replace(key,key+code)
     return b'#include "tf6_iop.hpp"\n'+'namespace group_'.join(groups).encode('ascii')

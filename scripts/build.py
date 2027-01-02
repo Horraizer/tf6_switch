@@ -57,11 +57,13 @@ def launch(profile):
     if profile!='oc-diagnostic':
         require(all(config['PS2_'+k+'_MHZ']=='0' for k in ('CPU','GPU','MEM')),'Expected system clocks')
     card=[] if config.get('TF6_SAVE')=='1' else ['--memcard',TITLE+'.ps2']
+    if config.get('TF6_ASSETS')=='1':
+        return '\n'.join(['assets/'+BOOT,'--disc','assets/disc_manifest.tsv',*card,'--widescreen',*lines,''])
     return '\n'.join(['disc/'+BOOT,'--disc','disc.iso',*card,'--widescreen',*lines,''])
 
 def package(out,iso,profile):
     pkg=out/'package/switch/ps22switch'/TITLE
-    (pkg/'disc').mkdir(parents=True)
+    pkg.mkdir(parents=True)
     nro=out/'ps2run.nro'
     elf=out/'ps2run.elf'
     with nro.open('rb') as f:
@@ -74,11 +76,22 @@ def package(out,iso,profile):
         require(head[:5]==b'\x7fELF\x02' and struct.unpack_from('<H',head,18)[0]==183,'Not AArch64')
     shutil.copyfile(nro,pkg/(TITLE+'.nro'))
     checked(pkg/(TITLE+'.nro'),digest(nro))
-    shutil.copyfile(GAME/'disc'/BOOT,pkg/'disc'/BOOT)
-    checked(pkg/'disc'/BOOT,ELF)
-    (pkg/'launch.txt').write_bytes(launch(profile).encode('ascii'))
-    shutil.copyfile(iso,pkg/'disc.iso')
-    checked(pkg/'disc.iso',ISO)
+    settings=launch(profile)
+    if 'TF6_ASSETS=1' in settings.splitlines():
+        from assets91 import extract
+        extract(iso,pkg/'assets')
+    else:
+        (pkg/'disc').mkdir()
+        shutil.copyfile(GAME/'disc'/BOOT,pkg/'disc'/BOOT)
+        checked(pkg/'disc'/BOOT,ELF)
+        shutil.copyfile(iso,pkg/'disc.iso')
+        checked(pkg/'disc.iso',ISO)
+    if 'TF6_SHIPS=1' in settings.splitlines():
+        ships=ART/'r101-dev/tf6-ships.bin'
+        require(ships.is_file(),'Run hull_source.py and hull_bake.py before packaging')
+        shutil.copyfile(ships,pkg/ships.name)
+        checked(pkg/ships.name,digest(ships))
+    (pkg/'launch.txt').write_bytes(settings.encode('ascii'))
     files=[elf,nro,out/'CMakeCache.txt',*(p for p in pkg.rglob('*') if p.is_file())]
     require(all(f.stat().st_size<2**32 for f in files),'FAT32 size exceeded')
     return {f.relative_to(out).as_posix(): ISO if f.name=='disc.iso' else digest(f) for f in files}
@@ -88,7 +101,7 @@ def main():
     p.add_argument('--iso',type=Path,required=True)
     p.add_argument('--output',type=Path,required=True)
     p.add_argument('--backend',choices=['nvk','dk3d'],default='dk3d')
-    p.add_argument('--profile',choices=sorted(f.stem for f in (ROOT/'profiles').glob('*.ini')),default='play88')
+    p.add_argument('--profile',choices=sorted(f.stem for f in (ROOT/'profiles').glob('*.ini')),default='play97')
     p.add_argument('--distro',default=os.environ.get('TF6_DISTRO','Ubuntu'))
     p.add_argument('--jobs',type=int,default=8)
     p.add_argument('--reuse',action='store_true',help='Use validated generated/tf6 from the current fork')

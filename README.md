@@ -1,69 +1,75 @@
 # Thunder Force VI for Nintendo Switch
 
-[Build on Windows](docs/BUILD.md) | [R90 changes](docs/R90.md) | [Development and tests](docs/DEVELOPMENT.md)
+[Build from your disc](docs/BUILD.md) | [1.0.0-rc1 checks](docs/RELEASE.md) | [Development](docs/DEVELOPMENT.md)
 
-**R90 (0.9.0)** is an experimental homebrew port of the Japanese PS2
-release. It translates the main game and vector programs locally and
-uses deko3d for Switch graphics. The runtime still handles PS2 graphics
-commands, IOP execution, audio, timing and device services.
+**1.0.0-rc1** is a source-only release candidate for the Japanese PS2
+release SLPM-55096. The game and vector programs are recompiled locally.
+The runtime still handles the PS2 execution model, IOP, graphics commands,
+audio, timing and device services. Switch rendering uses deko3d.
 
-**Source only.** Bring your own unmodified SLPM-55096 disc image.
-The repository contains no ISO, BIOS, game executable, generated game
-code, soundtrack or playable NRO. This project is unaffiliated with
-Sega or Nintendo.
+Bring your own original disc image. This repository excludes the game,
+disc assets, BIOS, generated game code, model pack, audio and playable NRO.
+Keep builds, SD archives, game states and generated files private.
 
-## Install or update
+## Install or upgrade
 
-1. Follow the [build guide](docs/BUILD.md) to create your local package.
-2. For a first install, copy the contents of `artifacts/r90-deko/package/`
-   to the SD root. For an update, close the game, back up its folder and
-   extract `artifacts/update-r90/TF6-r90-deko3d-update.zip` at the SD root.
-   Replace both `thunder-force-vi.nro` and `launch.txt`. Keep your disc,
-   boot file, saves and language preference.
-3. Start **Thunder Force VI NX** from hbmenu in Application Mode.
-   Existing forwarders can keep using
-   `sdmc:/switch/ps22switch/thunder-force-vi/thunder-force-vi.nro`.
+1. Follow the [Windows build guide](docs/BUILD.md). Close the game and
+   back up its entire SD folder, including saves and language settings.
+2. Extract **one** local ZIP at the SD root. Merge the switch folder.
+   For a new install or an old ISO layout such as R90, use the **SD**
+   archive. A launch file alone cannot convert an ISO installation.
+   For an existing extracted installation from R97 or later use **update**.
+   Keep the original SFD files. The game no longer reads an ISO at runtime.
+3. Use hbmenu in **Application Mode**. Existing forwarders can keep
+   targeting `sdmc:/switch/ps22switch/thunder-force-vi/thunder-force-vi.nro`.
 
-## English and Russian
+The standard build uses the original models with enhanced player rendering.
+If you already have a compatible local ship pack, use the optional
+[ship build](docs/BUILD.md#optional-ship-pack) to retain it. The NRO-only
+archive from that build assumes the pack and play101 launch settings are
+already installed.
 
-R90 starts in **English** on a fresh install. To switch languages, open
-**GAME SETTING**, select the third row **LANG (REBOOT)** and press
-**Right** for Russian or **Left** for English. Return to the main menu,
-close the game and start it again. An existing Russian choice survives
-the update.
+## Language and sound
 
-The language applies to menus, stage information, reports, ending text
-and event captions. The Russian interface uses custom bitmap lettering.
-The original voices and decorative lettering remain. See the
-[caption coverage](docs/R90.md#captions) for the movies and in-game cues.
+English is the first-run default. Open **GAME SETTING**, select **LANGUAGE**
+on the third row and press Right for Russian or Left for English. Return
+to the main menu to apply the choice immediately. The next launch reads
+`tf6-language.txt`.
 
-## Controls and graphics
+Both choices use original game audio. The six endings and credits have
+localized text. In play only the stage names get captions. Boss calls and
+1UP do not. Old experimental voice files are ignored.
 
-- Press **+** to start. Use the D-pad, **A** to confirm and **B** to go back.
-- Open **BUTTON SETTING** to change actions or toggle **VIBRATION**.
-- Click both sticks together to toggle the FPS meter. It starts hidden.
-- The default `play88` profile enables smoothing, aspect correction,
-  particle optimizations and palette reuse. It requests no overclock
-  and skips no frames. Sustained 60 FPS at stock clocks remains a target.
+## Controls
+
+- Press + to start. Use the D-pad, A to confirm and B to go back.
+- **BUTTON SETTING** changes actions and vibration.
+- Click both sticks to toggle the FPS meter. It starts hidden.
+- Hold Minus and press Plus for the quick menu. With a valid ship pack,
+  press R there for the gallery. L/R select a ship, arrows change the
+  view, A/B return and Plus resumes play. Gallery access does not change
+  unlocks.
+
+The normal profiles keep AA, 16:9 projection and the system clock policy.
+They request no frame skipping. A sustained 60 FPS lock on stock Switch
+hardware remains unverified.
 
 ## Saves
 
-The normal profile writes `thunder-force-vi.sav` beside the NRO and
-keeps the previous distinct save as `thunder-force-vi.sav.bak`.
-To import an older card, leave `thunder-force-vi.ps2` in that directory
-before the first launch. The original card stays intact.
+The game writes `thunder-force-vi.sav` next to the NRO and keeps the
+previous distinct save as `thunder-force-vi.sav.bak`. Leave a legacy
+`thunder-force-vi.ps2` in that directory before the first launch to
+import it if no native save exists. The original card stays intact.
 
-Enable **AUTO SAVE** in **SAVE/LOAD** and return to the main menu to
-persist changes. With autosave off, save manually. Checkpoints keep
-settings and recorded progress. A stage in progress cannot be resumed.
-
-If **SAVE ERROR** appears, back up the entire directory, including the
-log, temporary file and backup, before recovery. For graphics issues,
-see [alternate profiles](docs/BUILD.md#profiles).
+Enable **AUTO SAVE** in **SAVE/LOAD** and return to the main menu.
+With autosave off, save manually. Settings and recorded progress persist.
+A stage in progress cannot be resumed. If **SAVE ERROR** appears, preserve
+the whole folder including temporary files and the log before recovery.
 
 ## Credits and license
 
 Based on [DevCrashDay/ps22switch](https://github.com/DevCrashDay/ps22switch)
 and [exoteric33/ps2-native-recomp](https://github.com/exoteric33/ps2-native-recomp).
 Thanks to Samir Nuri, the PCSX2 team and the upstream contributors.
+This independent project is unaffiliated with Sega or Nintendo.
 See [notices](NOTICE.md) and [license](LICENSE).

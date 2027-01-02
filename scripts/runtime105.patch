@@ -1,0 +1,91 @@
+diff --git a/runtime/include/ps2/tf6_caption.hpp b/runtime/include/ps2/tf6_caption.hpp
+index 39002f5..1c38149 100644
+--- a/runtime/include/ps2/tf6_caption.hpp
++++ b/runtime/include/ps2/tf6_caption.hpp
+@@ -12,11 +12,10 @@ inline unsigned cue(const unsigned char *p) {
+        std::memcmp(p+8,"\x00\x00\x5d\xc0",4) || std::memcmp(p+34,"(c)CRI",6))return 0;
+     unsigned n=(unsigned(p[12])<<24)|(unsigned(p[13])<<16)|(p[14]<<8)|p[15];
+     if(!n || n>240000)return 0;
+-    // B01..B06, A-1..A-9 and ONE_UP, unique padded sizes in the retail SE bank.
++    // Only B01..B06 (stage names), unique padded sizes in the retail SE bank.
+     const unsigned bytes=40+18*(1+p[7]*((n+31)/32));
+-    constexpr unsigned sizes[]={15286,16042,16222,21424,18922,17338,37534,41728,
+-        41314,39406,44392,67378,65434,67738,56650,54454};
+-    for(unsigned i=0;i<16;++i)if(sizes[i]==bytes)return i+1;
++    constexpr unsigned sizes[]={15286,16042,16222,21424,18922,17338};
++    for(unsigned i=0;i<6;++i)if(sizes[i]==bytes)return i+1;
+     return 0;
+ }
+ inline void play(const unsigned char *ram,unsigned ptr) {
+diff --git a/runtime/include/ps2/tf6_meter.hpp b/runtime/include/ps2/tf6_meter.hpp
+index 5e253e5..84b5a7a 100644
+--- a/runtime/include/ps2/tf6_meter.hpp
++++ b/runtime/include/ps2/tf6_meter.hpp
+@@ -80,7 +80,7 @@ inline void start() {
+     const char *v = std::getenv("TF6_FPS");
+     reset(v && *v == '1');
+     trace = std::getenv("TF6_TRACE") != nullptr;
+-    std::fprintf(stderr, "[tf6] R10.3 FPS=%d, L3+R3 toggle, completed presents, 90 intervals\n", int(on.load()));
++    std::fprintf(stderr, "[tf6] R1.0.0-rc1 FPS=%d, L3+R3 toggle, completed presents, 90 intervals\n", int(on.load()));
+ }
+ inline void chord(bool both) {
+     static bool held = false;
+diff --git a/runtime/include/ps2/tf6_text.hpp b/runtime/include/ps2/tf6_text.hpp
+index 4c54513..648196f 100644
+--- a/runtime/include/ps2/tf6_text.hpp
++++ b/runtime/include/ps2/tf6_text.hpp
+@@ -104,16 +104,6 @@ inline constexpr const char *captions[]={
+     "\224" "\103\124\117\207\205\212\101 \211\105\202\105\120\101\212\205\205" "\225",
+     "\224" "\102 \210\117\201\117\110\105 \204\101 \212\105\120\200\105\120\117\115 II" "\225",
+     "\224" "\113\120\105\210\117\103\124\220 \117\120\110" "\225",
+-    "\224" "\102\217\103\214\101\223 \201\117\120\201\131\207\220\223" "\225",
+-    "\224" "\202\105\102\101 \117\201\110\223" "\225",
+-    "\224" "\200\101\201\120\117\102\217\206 \130\105\120\131\102\205\115" "\225",
+-    "\224" "\110\105\205\103\124\117\102\217\206 \204\102\105\120\220" "\225",
+-    "\224" "\212\105\120\200\105\120 II" "\225",
+-    "\224" "\205\115\210\105\120\101\124\117\120 \117\120\110" "\225",
+-    "\224" "\205\115\210\105\120\101\124\117\120 \117\120\110" "\225",
+-    "\224" "\205\115\210\105\120\101\124\117\120 \117\120\110" "\225",
+-    "\224" "\102\101\103\124\205\207\220 \110\117\130\124" "\225",
+-    "\224" "\202\117\210\117\207\110\205\124\105\207\220\110\101\223 \203\205\204\110\220" "\225",
+ };
+ inline constexpr const char *captionsEn[]={
+     "\224" "JUNGLE COLONY" "\225",
+@@ -122,15 +112,5 @@ inline constexpr const char *captionsEn[]={
+     "\224" "FEDERATION CAPITAL" "\225",
+     "\224" "PURSUIT OF CERBERUS II" "\225",
+     "\224" "ORN FORTRESS" "\225",
+-    "\224" "GARGOYLE PERFECT" "\225",
+-    "\224" "FLAME MAIDEN" "\225",
+-    "\224" "CHERUB PURPLE" "\225",
+-    "\224" "BARBARIC BERSERK BEAST" "\225",
+-    "\224" "CERBERUS II" "\225",
+-    "\224" "ORN EMPEROR" "\225",
+-    "\224" "ORN EMPEROR" "\225",
+-    "\224" "ORN EMPEROR" "\225",
+-    "\224" "VASTEEL NOCHT" "\225",
+-    "\224" "EXTRA LIFE" "\225",
+ };
+ }
+diff --git a/runtime/src/gs/gpu/gpu.cpp b/runtime/src/gs/gpu/gpu.cpp
+index e768948..313cb4c 100644
+--- a/runtime/src/gs/gpu/gpu.cpp
++++ b/runtime/src/gs/gpu/gpu.cpp
+@@ -6790,7 +6790,7 @@ bool cue_visible(bool &dirty) {
+     static unsigned left=0;
+     const unsigned id=caption::pending.exchange(0,std::memory_order_relaxed);
+     dirty=false;
+-    if(id && id<=16) {
++    if(id && id<=6) {
+         const char *t=(locale::russian()?locale::captions:locale::captionsEn)[id-1];
+         const auto n=std::strlen(t);
+         if(n*6>216)return false;
+@@ -6802,7 +6802,7 @@ bool cue_visible(bool &dirty) {
+                 if((bits[col]>>y)&1u)cue_pixels[(y+3)*224+(224-n*6)/2+i*6+col]=0xfff8fcffu;
+         }
+         dirty=true;
+-        left=id<=6?100:150;
++        left=100;
+     }
+     if(!left)return false;
+     --left;

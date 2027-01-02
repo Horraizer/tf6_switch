@@ -1,13 +1,13 @@
-# Build R90 on Windows
+# Build 1.0.0-rc1 on Windows
 
 Use a local Windows x64 PC with AVX2 and Vulkan support. The tested path
 uses Git for Windows, Git Bash, Python 3.12, CMake, Ninja, LLVM MinGW,
 WSL2 and Docker in WSL. Use a short, space-free ASCII path on a drive
 visible under /mnt in WSL. Keep the ISO outside the source directory.
 
-Use a fresh checkout for R90. The runtime patch and the generated
-language pages changed since R87. A previous SD installation can be
-updated separately after the build. See [R90 changes](R90.md).
+Use a fresh checkout for 1.0.0-rc1. The runtime patch and the generated
+language pages changed since R90. A previous SD installation can be
+updated separately after the build. See [1.0.0-rc1 changes](RELEASE.md).
 
 ## Inputs
 
@@ -40,7 +40,7 @@ TF6_DISTRO to the name shown by `wsl --list --quiet`. Keep these variables
 in the same shell for all steps. Stop if any command reports an error.
 
 ```powershell
-git clone -c core.autocrlf=false --branch v0.9.0 https://github.com/Horraizer/tf6_switch.git
+git clone -c core.autocrlf=false --branch v1.0.0-rc1 https://github.com/Horraizer/tf6_switch.git
 Set-Location tf6_switch
 $env:TF6_DISTRO = 'Ubuntu'
 $iso = 'C:/Games/TF6.iso'
@@ -75,99 +75,99 @@ wsl -d $env:TF6_DISTRO --exec docker pull devkitpro/devkita64@sha256:1fc388c3a0d
 
 ## First build
 
-The translator checks your ISO, extracts the boot program and explores
-the game locally to generate the EE code. Upstream setup downloads the
-native dependencies. The next steps build the VU programs, generate
-both language packs and configure the Windows Vulkan runner. Keep the
-Windows session active during the automated IOP training run.
-
-The wrapper refreshes VU and language data, checks the IOP profile and
-runs training if it is missing. It then builds the Switch executable in
-a container with networking disabled. Use `play88` for R90. The number
-identifies the launch settings introduced in R88.
+The local explorer validates the boot executable, records VU programs and
+translates the game. The next two scripts generate language pages and
+configure the Vulkan host. Keep the Windows session active. IOP training
+runs on the host and the generated profile must pass a hash check.
 
 ```powershell
+$env:Path = (py -3.12 -c "import os,sys;print(os.path.dirname(sys.executable))") + ";" + $env:Path
+$env:PS2_JOBS = '8'
 py -3.12 -B scripts/translate.py $iso
 py -3.12 -B scripts/r4.py
 py -3.12 -B scripts/prepare_host.py
-.\build.cmd --reuse --iso $iso --backend dk3d --profile play88 --jobs 8 --output artifacts/r90-deko
+py -3.12 -B scripts/r5.py
 py -3.12 -B scripts/check.py
-py -3.12 -B scripts/update.py deko
+.\build.cmd --reuse --iso $iso --backend dk3d --profile play97 --jobs 8 --output artifacts/v1-deko
+py -3.12 -B scripts/update.py
 ```
 
-The `--reuse` option uses the game units just produced by
-`translate.py`. Never point it at another release's generated files.
-`scripts/check.py` checks the local inputs, profiles and log parser.
-`scripts/update.py deko` audits the linked executable, checks the
-package hashes and creates the small SD update. A successful run ends
-with `Verified update TF6-r90-deko3d-update.zip` and its SHA-256.
+Use --reuse only with the translation generated above. The wrapper repeats
+the VU, localization and IOP checks, assembles the private source archive,
+builds in a network-disabled container, then extracts the game files from
+your ISO. The verifier reconstructs the logical disc hash, checks executable
+metadata, linked code and shaders, and reads back every ZIP entry.
 
-The translation step also prepares SDL2 in `upstream/switch/third_party/sdl2`.
-If CMake reports missing SDL2 development files, run
-`bash scripts/setup.sh --native-only` from inside `upstream/switch`
-in Git Bash, then return to the project root and rerun prepare_host.py.
-An IOP hash mismatch stops the build. Check the image revision, pinned tools and
-training log. Do not disable the hash check.
+If SDL2 development files are missing, run
+`bash scripts/setup.sh --native-only` from upstream/switch in Git Bash.
+Return to the root and reconfigure the host. If the compiler or profile
+check fails, check the exact input and training logs before trying again.
+Keep the checks enabled. Each cross-build needs a fresh output directory.
+Preserve failed logs and move a previous output aside before retrying.
 
-The build also checks the seven input units used by the CPU adapter. If one
-differs, check the translation revision and start from unmodified local
-output. The build adds the CPU changes only to the private source ZIP.
-For an older checkout, use a separate clean upstream clone at
-the pinned commit. Keep the older installation for comparisons.
+## Optional ship pack
 
-Every build needs a new output directory. The audit and update scripts
-expect the exact output directory above. Move a previous build and update
-folder aside before reusing those names. Check `cross.log` and
-`manifest.json` for a successful build and a populated files map.
+A standard source build requires no extra models. If you already have
+the compatible private pack, put it at `artifacts/r101-dev/tf6-ships.bin`.
+The pack and Blender projects are not available from this repository.
+The optional export scripts expect Blender 5.1, NumPy and the private
+projects in sibling folders ../Phoenix-Blender, ../Rynex-R-Blender and
+../Syrinx-Blender, named after their respective ships. Only when rebuilding
+the pack locally, run these three commands before testing it.
+
+```powershell
+py -3.12 -B scripts/assets91.py $iso artifacts/r91-host/assets
+py -3.12 -B scripts/hull_source.py artifacts/r91-host/assets
+blender --background --factory-startup --python-exit-code 1 --python scripts/hull_bake.py
+```
+
+After the first-build steps through check.py, use the following commands
+in place of the standard build and update commands.
+
+```powershell
+py -3.12 -B scripts/ships101_test.py
+.\build.cmd --reuse --iso $iso --backend dk3d --profile play101 --jobs 8 --output artifacts/v1-ships
+py -3.12 -B scripts/update.py --ships
+```
 
 ## SD layout
 
-Copy everything inside `artifacts/r90-deko/package/` to the SD root.
+Use `artifacts/v1-deko/private/` for standard builds or
+`artifacts/v1-ships/private/` for builds with the optional pack.
+Close the game, back up the SD folder and extract **one** archive at the
+SD root. Allow replacement of matching files. Never delete a save to update.
+
+| Archive suffix | Use |
+| --- | --- |
+| SD.zip | New install or upgrade from an ISO layout such as R90 |
+| update.zip | Existing extracted assets from R97 or later |
+| from-r101.zip | NRO only, ship build with matching pack and play101 settings already on the SD |
 
 ```text
 switch/ps22switch/thunder-force-vi/
     thunder-force-vi.nro
     launch.txt
-    disc.iso
-    disc/SLPM_550.96
+    assets/
+        SLPM_550.96
+        disc_manifest.tsv
+        disc_meta.bin
+        ...
+    tf6-ships.bin     (optional)
 ```
 
-The small update in `artifacts/update-r90/` contains only the NRO and
-launch file. It requires an existing installation. Keep all generated
-game files, builds, training data and source.zip private. The update is
-`artifacts/update-r90/TF6-r90-deko3d-update.zip`. Close the game and
-back up the game folder. Extract the ZIP at the SD root, allowing both
-files to be replaced. Keep `disc.iso`, the `disc` folder, any saves and
-`tf6-language.txt`. See [language selection](../README.md#english-and-russian).
-
-Launch from hbmenu in Application Mode. On a fresh installation, check
-that English is selected, the FPS meter is hidden and both stick clicks
-together toggle it. Switch to Russian, restart and check the menu again.
+The ISO can remain on your PC. The active launch file must reference
+assets/disc_manifest.tsv. An old ISO or disc folder on the SD is ignored.
+Existing saves and tf6-language.txt are outside the archive inventory.
+The same directory layout is available uncompressed inside package/.
+The ELF, NRO, private source.zip, cross.log and manifest.json stay in
+the build directory. Do not publish any build output.
 
 ## Profiles
 
-After running update.py, choose one file under
-`artifacts/update-r90/profiles/<name>/launch.txt`, copy it next to the
-NRO and restart. Use one profile at a time.
-
-| Name | Behavior |
-| --- | --- |
-| play88 | R90 default with palette reuse, smoothing, optimized effects, native saves and hidden FPS meter |
-| play87 | Same settings without palette reuse |
-| particles86 | Particle cache with the general shader |
-| fx85 | Direct particle reads without the R86 optimizations |
-| quick79 | Earlier renderer settings without the R85 FX path |
-| intro79 | Play the opening sequence with earlier renderer settings |
-| measure90 | Gameplay optimizations plus CPU, IOP, VU and GPU diagnostics |
-| gpu79 | Per-dispatch GPU timing on the earlier renderer |
-| resident | Legacy virtual memory card for compatibility |
-
-Use **play88** to restore normal settings. Diagnostic and older profiles
-can start with the FPS display visible. Click both sticks together to
-toggle it. The profile controls only the launch settings. All profiles
-use the same R90 executable.
-
-Legacy and direct saves are independent after the first import.
-For a bug report, include the build version, profile, docked or handheld
-mode, clocks, scene and observed fault. Review the log for private data
-before sharing it. Never attach disc files or generated code.
+Copy one launch.txt next to the NRO and restart. The normal folder
+restores play97 or play101, depending on the build. Diagnostics uses
+measure97 or measure101. Original uses play97 without the ship pack.
+All keep system clocks, smoothing and the FPS meter hidden by default.
+Click both sticks to toggle the meter. Use normal for play and collect
+diagnostic logs only for repeatable issues. Back up ps2run.log before
+another launch. See the [device checks](RELEASE.md).

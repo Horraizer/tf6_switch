@@ -4,7 +4,8 @@
 
 The project is a source adapter for a pinned upstream revision.
 Run scripts/adapt.py once after checking out the upstream parent.
-The readable changes are in [runtime.patch](../scripts/runtime.patch).
+The adapter applies [runtime.patch](../scripts/runtime.patch) followed by
+[runtime105.patch](../scripts/runtime105.patch).
 The checked-out runtime is excluded from this repository.
 
 | Location | Responsibility |
@@ -15,16 +16,17 @@ The checked-out runtime is excluded from this repository.
 | scripts/save78.py and tf6_save.hpp | Install the direct save hooks in the cross-build source archive |
 | scripts/build.py and cross.sh | Assemble the private source tree and cross-compile for Switch |
 | scripts/audit.py | Check NRO contents, AArch64 ELF symbols, game unit counts and DKSH modules |
-| scripts/update.py | Produce the small SD update and launch profiles |
+| scripts/update.py | Verify local archives, profiles and the full SD layout |
 
 The EE and VU programs are translated ahead of time. The IOP uses a
 recorded set of compiled functions. The runtime continues to handle the
 PS2 execution model, graphics, audio and device services. Direct saves
 reuse the game's original packing and validation routines.
 
-## R90 localization and renderer
+## Historical R90 localization and renderer
 
-See [R90 changes](R90.md) for coverage and the restart requirement.
+See [R90 changes](R90.md) for historical coverage. Current language changes
+take effect on menu exit. See [release checks](RELEASE.md).
 `scripts/ru88.json` contains localized strings. `scripts/ru88.py` maps
 them to menu slots and `scripts/font89.py` draws the glyphs. The generator
 in `scripts/r4.py` reads the local disc and builds the texture patches.
@@ -135,7 +137,7 @@ excluded. The Windows test uses SPIR-V. The Switch build embeds DKSH.
 
 ## Console profiling
 
-Use the measure90 profile for diagnostics. Copy ps2run.log before the
+Use the diagnostics launch file for diagnostics. Copy ps2run.log before the
 next run and inspect it locally.
 
 ```powershell
@@ -146,5 +148,4 @@ The page counters distinguish bytes converted during cache insertion
 from bytes uploaded to VRAM. Queue submission time is not frame time.
 Mixed passes use a separate label because multiple shaders can run
 within one measured pass. Diagnostic profiles themselves add CPU and
-GPU work. Compare perceived performance using play88 and play87 under
-the same clock settings.
+GPU work. Compare perceived performance using normal settings under the same clock policy.
